@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  const DETECT_MAX = 480; // detection runs on a downscaled copy
+  const DETECT_MAX = 640; // detection runs on a downscaled copy
 
   function lum(r, g, b) {
     return 0.299 * r + 0.587 * g + 0.114 * b;
@@ -71,89 +71,161 @@
 
   // Score a candidate board square. Non-playing squares are always empty and
   // uniform; corners of playing squares are never covered by round pieces.
+  // Option A: parity 0 cells are non-playing; option B: parity 1.
   function scoreBoard(I, x, y, s) {
     const c = s / 8;
-    const a = [];
-    const b = [];
-    const ca = [];
-    const cb = [];
+    // sums: [center0, center1, corner0, corner1] and squares
+    let c0 = 0, c1 = 0, k0 = 0, k1 = 0;
+    let c0q = 0, c1q = 0, k0q = 0, k1q = 0;
     for (let row = 0; row < 8; row++) {
+      const cy = y + row * c;
       for (let col = 0; col < 8; col++) {
         const cx = x + col * c;
-        const cy = y + row * c;
         const center = rectMean(I, cx + c * 0.3, cy + c * 0.3, cx + c * 0.7, cy + c * 0.7);
-        const k1 = rectMean(I, cx + c * 0.06, cy + c * 0.06, cx + c * 0.2, cy + c * 0.2);
-        const k2 = rectMean(I, cx + c * 0.8, cy + c * 0.8, cx + c * 0.94, cy + c * 0.94);
-        const corner = (k1 + k2) / 2;
+        const corner = (rectMean(I, cx + c * 0.06, cy + c * 0.06, cx + c * 0.2, cy + c * 0.2) +
+          rectMean(I, cx + c * 0.8, cy + c * 0.8, cx + c * 0.94, cy + c * 0.94)) / 2;
         if ((row + col) % 2 === 0) {
-          a.push(center);
-          ca.push(corner);
+          c0 += center; c0q += center * center; k0 += corner; k0q += corner * corner;
         } else {
-          b.push(center);
-          cb.push(corner);
+          c1 += center; c1q += center * center; k1 += corner; k1q += corner * corner;
         }
       }
     }
-    // Option 1: parity A is non-playing (uniform centers), B is playing (uniform corners)
-    const sa = stats(a);
-    const scb = stats(cb);
-    const s1 = Math.abs(sa.mean - scb.mean) - 1.5 * (sa.std + scb.std);
-    const sb = stats(b);
-    const sca = stats(ca);
-    const s2 = Math.abs(sb.mean - sca.mean) - 1.5 * (sb.std + sca.std);
+    const n = 32;
+    const sd = (sum, sq) => Math.sqrt(Math.max(0, sq / n - (sum / n) * (sum / n)));
+    // parity 0 non-playing (centers uniform), parity 1 playing (corners uniform)
+    const s1 = Math.abs(c0 / n - k1 / n) - 1.5 * (sd(c0, c0q) + sd(k1, k1q));
+    const s2 = Math.abs(c1 / n - k0 / n) - 1.5 * (sd(c1, c1q) + sd(k0, k0q));
     if (s1 >= s2) {
       return { score: s1, playingParity: 1 };
     }
     return { score: s2, playingParity: 0 };
   }
 
-  function detectBoard(img) {
+  // Grid alignment: contrast across every internal cell boundary, measured in
+  // thin strips next to the line (pieces never reach the cell edge).
+  function edgeScore(I, x, y, s) {
+    const c = s / 8;
+    const w = Math.max(1, c * 0.08);
+    let sum = 0;
+    for (let k = 1; k < 8; k++) {
+      const X = x + k * c;
+      const Y = y + k * c;
+      for (let r = 0; r < 8; r++) {
+        const a0 = y + r * c + c * 0.15;
+        const a1 = y + r * c + c * 0.85;
+        sum += Math.abs(rectMean(I, X - w, a0, X, a1) - rectMean(I, X, a0, X + w, a1));
+        const b0 = x + r * c + c * 0.15;
+        const b1 = x + r * c + c * 0.85;
+        sum += Math.abs(rectMean(I, b0, Y - w, b1, Y) - rectMean(I, b0, Y, b1, Y + w));
+      }
+    }
+    return sum / 112;
+  }
+
+  function overlaps(a, b) {
+    const ix = Math.max(0, Math.min(a.x + a.s, b.x + b.s) - Math.max(a.x, b.x));
+    const iy = Math.max(0, Math.min(a.y + a.s, b.y + b.s) - Math.max(a.y, b.y));
+    const small = Math.min(a.s, b.s);
+    return ix * iy > 0.05 * small * small;
+  }
+
+  // Find every board on the image (a book page may hold several diagrams).
+  // Returns boards in reading order: rows top to bottom, left to right.
+  function detectBoards(img) {
     const { canvas, ctx, scale } = toCanvas(img, DETECT_MAX);
     const w = canvas.width;
     const h = canvas.height;
     const I = integral(ctx.getImageData(0, 0, w, h).data, w, h);
     const minSide = Math.min(w, h);
+    const minSize = Math.max(40, Math.round(minSide * 0.2));
 
-    let best = { score: -Infinity };
+    const cands = [];
     const sizeStep = Math.max(2, Math.round(minSide / 120));
-    for (let s = Math.round(minSide * 0.3); s <= minSide; s += sizeStep) {
-      const step = Math.max(2, Math.round(s / 48));
+    for (let s = minSize; s <= minSide; s += sizeStep) {
+      const step = Math.max(2, Math.round(s / 40));
       for (let y = 0; y + s <= h; y += step) {
         for (let x = 0; x + s <= w; x += step) {
           const r = scoreBoard(I, x, y, s);
-          if (r.score > best.score) {
-            best = { score: r.score, x, y, s, playingParity: r.playingParity, step };
+          if (r.score > 20) {
+            cands.push({ score: r.score, x, y, s, step });
           }
         }
       }
     }
-    if (!isFinite(best.score)) {
+    cands.sort((p, q) => q.score - p.score);
+    const picked = [];
+    for (const cand of cands) {
+      if (picked.length > 0 && cand.score < picked[0].score * 0.45) {
+        break;
+      }
+      if (picked.some((p) => overlaps(p, cand))) {
+        continue;
+      }
+      picked.push(cand);
+      if (picked.length >= 12) {
+        break;
+      }
+    }
+    if (picked.length === 0) {
+      return [];
+    }
+
+    // Refine each board on the full-resolution image.
+    const full = toCanvas(img, 0);
+    const FI = integral(full.ctx.getImageData(0, 0, full.canvas.width, full.canvas.height).data, full.canvas.width, full.canvas.height);
+    const boards = picked.map((p) => {
+      const span = Math.ceil((p.step + 1) / scale);
+      const x0 = Math.round(p.x / scale);
+      const y0 = Math.round(p.y / scale);
+      const s0 = Math.round(p.s / scale);
+      let best = { score: -Infinity };
+      const coarseStep = Math.max(1, Math.round(span / 4));
+      const search = (cx, cy, cs, sp, st) => {
+        for (let s = cs - sp; s <= cs + sp; s += st) {
+          for (let y = cy - sp; y <= cy + sp; y += st) {
+            for (let x = cx - sp; x <= cx + sp; x += st) {
+              if (x < 0 || y < 0 || x + s > FI.w || y + s > FI.h) {
+                continue;
+              }
+              const e = edgeScore(FI, x, y, s);
+              if (e > best.score) {
+                best = { score: e, x, y, s };
+              }
+            }
+          }
+        }
+      };
+      search(x0, y0, s0, span, coarseStep);
+      search(best.x, best.y, best.s, coarseStep, 1);
+      const fin = scoreBoard(FI, best.x, best.y, best.s);
+      return {
+        x: best.x,
+        y: best.y,
+        size: best.s,
+        playingParity: fin.playingParity,
+        score: fin.score,
+        confident: fin.score > 25,
+      };
+    });
+
+    boards.sort((a, b) => {
+      const sameRow = Math.abs(a.y - b.y) < Math.min(a.size, b.size) / 2;
+      if (sameRow) {
+        return a.x - b.x;
+      }
+      return a.y - b.y;
+    });
+    return boards;
+  }
+
+  function detectBoard(img) {
+    const boards = detectBoards(img);
+    if (boards.length === 0) {
       return null;
     }
-    // Refine with 1px steps around the best candidate.
-    const span = Math.max(best.step, sizeStep);
-    const coarse = best;
-    for (let s = coarse.s - span; s <= coarse.s + span; s++) {
-      for (let y = coarse.y - span; y <= coarse.y + span; y++) {
-        for (let x = coarse.x - span; x <= coarse.x + span; x++) {
-          if (x < 0 || y < 0 || x + s > w || y + s > h) {
-            continue;
-          }
-          const r = scoreBoard(I, x, y, s);
-          if (r.score > best.score) {
-            best = { score: r.score, x, y, s, playingParity: r.playingParity, step: 1 };
-          }
-        }
-      }
-    }
-    return {
-      x: best.x / scale,
-      y: best.y / scale,
-      size: best.s / scale,
-      playingParity: best.playingParity,
-      score: best.score,
-      confident: best.score > 25,
-    };
+    // The biggest-scoring single board.
+    return boards.slice().sort((a, b) => b.score - a.score)[0];
   }
 
   // Features of one cell from the full-resolution image.
@@ -211,7 +283,17 @@
         thumb.push((p.lum - corner.lum) / 64);
       }
     }
-    return { center, ring, inner, corner, thumb };
+    // Spread of block means in the middle 4x4 of the thumbnail: block averaging
+    // erases fine hatching but keeps the large flat areas and outlines of a piece.
+    const mid = [];
+    for (let r = 1; r < 5; r++) {
+      for (let q = 1; q < 5; q++) {
+        mid.push(thumb[r * 6 + q]);
+      }
+    }
+    const mm = mid.reduce((a, b) => a + b, 0) / mid.length;
+    const blockStd = Math.sqrt(mid.reduce((a, b) => a + (b - mm) * (b - mm), 0) / mid.length);
+    return { center, ring, inner, corner, thumb, blockStd };
   }
 
   function colorDist(a, b) {
@@ -302,27 +384,30 @@
     const darkLum = median(cells.map((cl) => cl.features.corner.lum));
     const useKnn = examples && examples.length >= 32;
 
-    // Texture of an empty playing square: on printed boards the dark squares
-    // are often hatched, so "empty" is not the same as "uniform".
-    const lumClose = (f) => Math.abs(f.center.lum - f.corner.lum) < 20 && Math.abs(f.ring.lum - f.corner.lum) < 20;
-    const emptyLike = cells.filter((cl) => lumClose(cl.features));
-    const emptyStd = median(emptyLike.map((cl) => cl.features.inner.std));
-    const stdLimit = Math.max(25, emptyStd * 1.3);
+    // Empty-square reference for the whole board: median color of the corners of
+    // all playing squares (corners are never covered by round pieces). A wide
+    // center window averages out hatching, so empty squares sit very close to it.
+    const ref = {
+      r: median(cells.map((cl) => cl.features.corner.r)),
+      g: median(cells.map((cl) => cl.features.corner.g)),
+      b: median(cells.map((cl) => cl.features.corner.b)),
+    };
+    // A piece either has inner structure (outline, rim, flat top: blockStd) or is
+    // a flat disc of a clearly different color than an empty square.
+    const isPiece = (f) => f.blockStd > 0.2 || colorDist(f.inner, ref) > 40;
 
     const pieces = [];
-    for (const cl of cells) {
-      const f = cl.features;
+    cells.forEach((cl) => {
       if (useKnn) {
-        cl.label = knn(f.thumb, examples, 3);
-        continue;
+        cl.label = knn(cl.features.thumb, examples, 3);
+        return;
       }
-      const isEmpty = lumClose(f) && colorDist(f.center, f.corner) < 45 && f.inner.std < stdLimit;
-      if (isEmpty) {
+      if (!isPiece(cl.features)) {
         cl.label = '';
-        continue;
+        return;
       }
       pieces.push(cl);
-    }
+    });
 
     // White vs black: split by the body brightness actually seen on this image
     // (outlined white pieces in books are much darker than a plain white disc).
@@ -384,13 +469,14 @@
     const o = out.getContext('2d');
     o.imageSmoothingEnabled = true;
     o.drawImage(canvas, 0, 0, out.width, out.height);
-    if (rect) {
-      o.fillStyle = '#fff';
-      const pad = rect.size * 0.06;
-      o.fillRect((rect.x - pad) * scaleUp, (rect.y - pad) * scaleUp, (rect.size + 2 * pad) * scaleUp, (rect.size + 2 * pad) * scaleUp);
+    const rects = Array.isArray(rect) ? rect : (rect ? [rect] : []);
+    o.fillStyle = '#fff';
+    for (const r of rects) {
+      const pad = r.size * 0.06;
+      o.fillRect((r.x - pad) * scaleUp, (r.y - pad) * scaleUp, (r.size + 2 * pad) * scaleUp, (r.size + 2 * pad) * scaleUp);
     }
     return out;
   }
 
-  root.Vision = { detectBoard, classify, cellToSquare, guessOrientation, maskedForOcr, scoreBoard };
+  root.Vision = { detectBoard, detectBoards, classify, cellToSquare, guessOrientation, maskedForOcr, scoreBoard };
 })(window);

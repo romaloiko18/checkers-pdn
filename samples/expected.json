@@ -1,3 +1,17 @@
 [
-  { "file": "book-hatched/01.png", "fen": "W:Wa1,c1,e1,g1,d2,e3,b4,g5,h6,a7:Ba3,h2,f4,c5,e5,d6,c7,e7,b8,f8", "note": "book diagram, hatched dark squares, outlined 3D pieces" }
+  {
+    "file": "book-hatched/01.png",
+    "fen": "W:Wa1,c1,e1,g1,d2,e3,b4,g5,h6,a7:Ba3,h2,f4,c5,e5,d6,c7,e7,b8,f8",
+    "note": "book diagram, hatched dark squares, outlined 3D pieces"
+  },
+  {
+    "file": "book-page/01.png",
+    "boards": [
+      "W:Wa1,c1,g1,b2,d2,e3,d4,f4,e5:Bh2,g3,g5,d6,h6,a7,c7,e7",
+      "W:Wc1,e1,g1,g3,b4,d4,a5,c5:Ba3,h4,d6,a7,c7,e7,g7,d8",
+      "W:Wa1,e1,g1,f2,c3,b4,d4,a5,c5,b6:Bb2,e3,f4,e5,f6,a7,c7,d8,h8",
+      "W:Wc1,g1,b2,d2,h2,c3,d4,g5,f6,h6:Ba3,b4,h4,a5,c5,e5,b6,g7,f8,h8"
+    ],
+    "note": "book page with 4 diagrams; positions confirmed by playing the author's solutions fully"
+  }
 ]

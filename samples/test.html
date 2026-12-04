@@ -11,8 +11,8 @@
 <body>
 <h1>Board recognition tests</h1>
 <div id="out"></div>
-<script src="../rules.js?v=4"></script>
-<script src="../vision.js?v=4"></script>
+<script src="../rules.js?v=6"></script>
+<script src="../vision.js?v=6"></script>
 <script>
 (async function () {
   'use strict';
@@ -30,7 +30,10 @@
   }
 
   function recognize(img) {
-    const r = Vision.detectBoard(img);
+    return positionOf(img, Vision.detectBoard(img));
+  }
+
+  function positionOf(img, r) {
     const res = Vision.classify(img, r, null);
     const o = Vision.guessOrientation(res.cells, r.playingParity);
     const pos = Rules.emptyPosition();
@@ -103,7 +106,17 @@
 
   const samples = await (await fetch('expected.json', { cache: 'no-store' })).json();
   for (const s of samples) {
-    const got = recognize(await load(s.file + '?t=' + Date.now()));
+    const img = await load(s.file + '?t=' + Date.now());
+    if (s.boards) {
+      const boards = Vision.detectBoards(img);
+      report('sample: ' + s.file + ' board count', boards.length === s.boards.length, boards.length);
+      s.boards.forEach((fen, i) => {
+        const got = boards[i] ? positionOf(img, boards[i]) : Rules.emptyPosition();
+        report('sample: ' + s.file + ' board ' + (i + 1), Rules.toFEN(got).slice(2) === Rules.toFEN(Rules.fromFEN(fen)).slice(2), Rules.toFEN(got));
+      });
+      continue;
+    }
+    const got = recognize(img);
     report('sample: ' + s.file, Rules.toFEN(got).slice(2) === Rules.toFEN(Rules.fromFEN(s.fen)).slice(2), Rules.toFEN(got));
   }
 

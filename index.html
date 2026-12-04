@@ -73,6 +73,15 @@
   #moveMsg { margin-top: 10px; }
   #moveMsg.err { color: var(--err); }
   .note { color: var(--muted); font-size: 16px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .tabs .mark { margin-left: 6px; font-weight: 700; }
+  .tabs .mark.ok { color: #2e8b57; }
+  .tabs button.on .mark.ok { color: #9be2b8; }
+  .tabs .mark.err { color: var(--err); }
+  .tabs button.on .mark.err { color: #ffb4ab; }
+  .mv.auto { background: #f2f0ec; color: var(--muted); font-style: italic; }
+  .vars { margin-top: 8px; font: 16px ui-monospace, monospace; color: var(--muted); }
   details { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
   summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; font-weight: 600; }
   summary::before { content: '▸'; margin-right: 8px; }
@@ -94,6 +103,7 @@
 <main>
   <section class="panel" aria-labelledby="posTitle">
     <h2 id="posTitle">Позиція на дошці</h2>
+    <div class="tabs" id="tabs" hidden></div>
     <div class="board-wrap">
       <div class="ranks" id="ranks"></div>
       <div id="board"></div>
@@ -134,8 +144,10 @@
     <section class="panel" aria-labelledby="movesTitle">
       <h2 id="movesTitle">Ходи</h2>
       <label for="movesText">Ходи з картинки (можна виправити тут)</label>
+      <p class="note" style="margin-top:0">Підходить і запис партії (<code>1. c3-d4 f6-e5</code>), і запис розв'язку з книги (<code>c5!, d6!!(c5) d4(e1)</code>).</p>
       <textarea id="movesText" placeholder="1. c3-d4 f6-e5 2. d4:f6 g7:e5"></textarea>
       <div id="moves"></div>
+      <div id="vars" class="vars"></div>
       <div id="moveMsg" role="status"></div>
       <div class="row">
         <button id="ocrBtn" disabled>Прочитати ходи ще раз</button>
@@ -145,7 +157,7 @@
 
     <section class="panel" aria-labelledby="fileTitle">
       <h2 id="fileTitle">Файл для Aurora</h2>
-      <label for="eventName">Назва партії (необов'язково)</label>
+      <label for="eventName">Назва цієї позиції (необов'язково)</label>
       <input type="text" id="eventName" autocomplete="off">
       <div class="row">
         <button class="primary" id="downloadBtn">Завантажити файл .pdn</button>
@@ -156,9 +168,9 @@
         <summary>Додатково</summary>
         <div class="row">
           <button id="copyBtn">Скопіювати текст файлу</button>
-          <button id="addSetBtn">Додати позицію в набір</button>
+          <button id="addSetBtn">Додати в набір і вставити наступний скріншот</button>
         </div>
-        <p class="note">Набір: кілька позицій в одному файлі. Додайте кожну, потім натисніть «Завантажити файл .pdn».</p>
+        <p class="note">Набір збирає позиції з різних скріншотів в один файл. Позиції з одного скріншота й так потрапляють у файл усі разом.</p>
 
         <h3>Навчання під джерело</h3>
         <p class="note">Виправили дошку? Збережіть правки для цього сайту чи книги, і наступні скріншоти з нього розпізнаватимуться точніше.</p>
@@ -178,8 +190,8 @@
   </div>
 </main>
 
-<script src="rules.js?v=4"></script>
-<script src="vision.js?v=4"></script>
+<script src="rules.js?v=6"></script>
+<script src="vision.js?v=6"></script>
 <script>
 (function () {
   'use strict';
@@ -189,16 +201,62 @@
   const CYCLE = ['', 'w', 'W', 'b', 'B'];
   const PROFILES_KEY = 'checkers-profiles-v1';
 
+  function newGame(rect) {
+    return {
+      rect: rect || null,
+      cells: null,
+      signature: null,
+      orientation: 0,
+      pos: rect ? R.emptyPosition() : R.initialPosition(),
+      movesText: '',
+      name: '',
+      check: null, // last validation result
+    };
+  }
+
   const state = {
     img: null,
-    rect: null,
-    cells: null,
-    signature: null,
-    orientation: 0,
-    pos: R.initialPosition(),
+    games: [newGame(null)],
+    cur: 0,
     set: [],
-    lastPdnMoves: [],
   };
+
+  function G() {
+    return state.games[state.cur];
+  }
+
+  // ---------- tabs ----------
+  function renderTabs() {
+    const box = $('tabs');
+    box.hidden = state.games.length < 2;
+    box.innerHTML = '';
+    state.games.forEach((g, i) => {
+      const b = document.createElement('button');
+      b.textContent = 'Позиція ' + (i + 1);
+      b.className = i === state.cur ? 'on' : '';
+      const check = i === state.cur && g.check ? g.check : validateGame(g);
+      if (check.count > 0) {
+        const mark = document.createElement('span');
+        mark.className = 'mark ' + (check.ok ? 'ok' : 'err');
+        mark.textContent = check.ok ? '✓' : '!';
+        mark.title = check.ok ? 'усі ходи правильні' : 'є помилка в ходах';
+        b.appendChild(mark);
+      }
+      b.addEventListener('click', () => {
+        selectGame(i);
+      });
+      box.appendChild(b);
+    });
+  }
+
+  function selectGame(i) {
+    state.cur = i;
+    $('movesText').value = G().movesText;
+    $('eventName').value = G().name;
+    $('flipBtn').disabled = !G().cells;
+    drawView();
+    renderBoard();
+  }
 
   // ---------- board editor ----------
   function renderLabels() {
@@ -218,6 +276,7 @@
 
   function renderBoard() {
     const b = $('board');
+    const pos = G().pos;
     b.innerHTML = '';
     for (let r = 7; r >= 0; r--) {
       for (let f = 0; f < 8; f++) {
@@ -227,7 +286,7 @@
         if (dark) {
           const s = R.sq(f, r);
           cell.dataset.sq = s;
-          const p = state.pos.pieces[s];
+          const p = pos.pieces[s];
           if (p) {
             const pc = document.createElement('div');
             pc.className = 'piece ' + p.toLowerCase();
@@ -239,19 +298,22 @@
       }
     }
     document.querySelectorAll('#turnSeg button').forEach((btn) => {
-      btn.classList.toggle('on', btn.dataset.t === state.pos.turn);
+      btn.classList.toggle('on', btn.dataset.t === pos.turn);
     });
-    validateMoves();
+    showMoves();
+    renderTabs();
+    updateDownloadLabel();
   }
 
   function cyclePiece(s, dir) {
-    const cur = state.pos.pieces[s] || '';
+    const pieces = G().pos.pieces;
+    const cur = pieces[s] || '';
     const i = CYCLE.indexOf(cur);
     const next = CYCLE[(i + dir + CYCLE.length) % CYCLE.length];
     if (next) {
-      state.pos.pieces[s] = next;
+      pieces[s] = next;
     } else {
-      delete state.pos.pieces[s];
+      delete pieces[s];
     }
     renderBoard();
   }
@@ -272,86 +334,155 @@
   $('turnSeg').addEventListener('click', (e) => {
     const t = e.target.dataset.t;
     if (t) {
-      state.pos.turn = t;
+      G().pos.turn = t;
       renderBoard();
     }
   });
   $('initBtn').addEventListener('click', () => {
-    const turn = state.pos.turn;
-    state.pos = R.initialPosition();
-    state.pos.turn = turn;
+    const turn = G().pos.turn;
+    G().pos = R.initialPosition();
+    G().pos.turn = turn;
     renderBoard();
   });
   $('clearBtn').addEventListener('click', () => {
-    state.pos = R.emptyPosition();
+    const turn = G().pos.turn;
+    G().pos = R.emptyPosition();
+    G().pos.turn = turn;
     renderBoard();
   });
   $('flipBtn').addEventListener('click', () => {
-    state.orientation = 1 - state.orientation;
-    positionFromCells();
-    drawView();
+    G().orientation = 1 - G().orientation;
+    positionFromCells(G());
+    renderBoard();
   });
 
   // ---------- moves ----------
-  function moveTokens() {
-    return R.extractMoves($('movesText').value);
+  // Validates a game's moves. Returns { count, ok, pdnMoves, result, chips, error, varText }.
+  function validateGame(g) {
+    const text = g.movesText.trim();
+    const res = { count: 0, ok: true, pdnMoves: [], result: '*', comment: '', chips: [], error: null, varText: [] };
+    if (!text) {
+      g.check = res;
+      return res;
+    }
+    if (R.isProblemNotation(text)) {
+      const p = R.playProblem(g.pos, text);
+      res.count = p.moves.length;
+      res.pdnMoves = p.moves;
+      res.chips = p.moves.map((m) => ({ text: m.n + (m.ann || ''), cls: m.auto ? 'auto' : 'ok' }));
+      if (p.error) {
+        res.ok = false;
+        res.error = p.error.message + '.' + (p.error.legal.length ? ' Можливі: ' + p.error.legal.slice(0, 12).join(', ') + '.' : '');
+        res.chips.push({ text: p.error.item, cls: 'error' });
+      }
+      for (const v of p.varErrors) {
+        res.ok = false;
+        res.error = (res.error ? res.error + ' ' : '') + v.message + '.';
+      }
+      const winner = g.pos.turn === 'w' ? 'Білі' : 'Чорні';
+      if (p.result === '+' && !p.error) {
+        res.result = g.pos.turn === 'w' ? '2-0' : '0-2';
+        res.comment = winner + ' виграють';
+      } else if (p.result === '=' && !p.error) {
+        res.result = '1-1';
+        res.comment = 'Нічия';
+      }
+      p.moves.forEach((m, i) => {
+        const num = 1 + Math.floor((i + (g.pos.turn === 'w' ? 0 : 1)) / 2);
+        for (const v of m.vars || []) {
+          res.varText.push('Замість ' + num + (m.posBefore.turn === 'w' ? '. ' : '... ') + m.n + ': ' + R.movetext(v, m.posBefore.turn, num));
+        }
+      });
+      g.check = res;
+      return res;
+    }
+    const tokens = R.extractMoves(text);
+    const { results } = R.playMoves(g.pos, tokens);
+    res.count = results.length;
+    for (const r of results) {
+      res.chips.push({ text: r.notation || r.text, cls: r.status });
+      if (r.status === 'ok') {
+        res.pdnMoves.push(r.notation);
+      }
+    }
+    const bad = results.find((r) => r.status === 'error');
+    if (bad) {
+      res.ok = false;
+      const side = bad.turn === 'w' ? 'білих' : 'чорних';
+      const legal = (bad.legal || []).slice(0, 12).join(', ');
+      res.error = 'Хід ' + side + ' «' + bad.text + '» неможливий. ' + (legal ? 'Можливі: ' + legal + '.' : '');
+    }
+    g.check = res;
+    return res;
   }
 
-  function validateMoves() {
-    const tokens = moveTokens();
+  function showMoves() {
+    const g = G();
+    const check = validateGame(g);
     const box = $('moves');
     box.innerHTML = '';
     const msg = $('moveMsg');
     msg.className = '';
     msg.textContent = '';
-    state.lastPdnMoves = [];
-    if (tokens.length === 0) {
+    $('vars').innerHTML = '';
+    if (check.count === 0 && !check.error) {
       return;
     }
-    const { results } = R.playMoves(state.pos, tokens);
     let num = 1;
-    results.forEach((res, i) => {
-      const isWhiteMove = (i + (state.pos.turn === 'w' ? 0 : 1)) % 2 === 0;
-      if (isWhiteMove || i === 0) {
+    let turn = g.pos.turn;
+    check.chips.forEach((c, i) => {
+      if (turn === 'w' || i === 0) {
         const n = document.createElement('span');
         n.className = 'num';
-        n.textContent = num + (isWhiteMove ? '.' : '...');
+        n.textContent = num + (turn === 'w' ? '.' : '...');
         box.appendChild(n);
       }
-      if (!isWhiteMove) {
+      const m = document.createElement('span');
+      m.className = 'mv ' + c.cls;
+      m.textContent = c.text;
+      if (c.cls === 'auto') {
+        m.title = 'Вимушений хід: у книзі пропущений, додано автоматично';
+      }
+      box.appendChild(m);
+      if (turn === 'b') {
         num++;
       }
-      const m = document.createElement('span');
-      m.className = 'mv ' + res.status;
-      m.textContent = res.notation || res.text;
-      box.appendChild(m);
-      if (res.status === 'ok') {
-        state.lastPdnMoves.push(res.notation);
-      }
+      turn = turn === 'w' ? 'b' : 'w';
     });
-    const bad = results.find((r) => r.status === 'error');
-    if (bad) {
+    for (const v of check.varText) {
+      const d = document.createElement('div');
+      d.textContent = v;
+      $('vars').appendChild(d);
+    }
+    if (check.error) {
       msg.className = 'err';
-      const side = bad.turn === 'w' ? 'білих' : 'чорних';
-      const legal = (bad.legal || []).slice(0, 12).join(', ');
-      msg.textContent = 'Хід «' + bad.text + '» неможливий (' + bad.error + ', хід ' + side + '). ' +
-        (legal ? 'Можливі: ' + legal + '. ' : '') + 'Виправте хід у тексті або позицію на дошці. У файл підуть лише ходи до цього.';
+      msg.textContent = check.error + ' Виправте хід у тексті або позицію на дошці. У файл підуть лише ходи до помилки.';
     } else {
-      msg.textContent = 'Усі ходи (' + results.length + ') правильні.';
+      const autoCount = check.chips.filter((c) => c.cls === 'auto').length;
+      msg.textContent = 'Усі ходи (' + check.count + ') правильні.' +
+        (autoCount ? ' Сірим: ' + autoCount + ' вимушених ходів, пропущених у книзі.' : '') +
+        (check.comment ? ' ' + check.comment + '.' : '');
     }
   }
-  $('movesText').addEventListener('input', validateMoves);
 
-  // If the first move starts from a black piece, black moves first.
-  function autoTurnFromMoves() {
-    const t = moveTokens()[0];
+  $('movesText').addEventListener('input', () => {
+    G().movesText = $('movesText').value;
+    showMoves();
+    renderTabs();
+  });
+
+  // In an ordinary game record, if the first move starts from a black piece, black moves first.
+  function autoTurnFromMoves(g) {
+    if (R.isProblemNotation(g.movesText)) {
+      return;
+    }
+    const t = R.extractMoves(g.movesText)[0];
     if (!t) {
       return;
     }
-    const from = t.slice(0, 2);
-    const p = state.pos.pieces[from];
+    const p = g.pos.pieces[t.slice(0, 2)];
     if (p) {
-      state.pos.turn = p.toLowerCase();
+      g.pos.turn = p.toLowerCase();
     }
   }
 
@@ -374,23 +505,36 @@
     c.dataset.scale = scale;
     const ctx = c.getContext('2d');
     ctx.drawImage(img, 0, 0, c.width, c.height);
-    const r = state.rect;
-    if (r) {
-      ctx.strokeStyle = '#1e88e5';
-      ctx.lineWidth = 2;
-      const cs = (r.size / 8) * scale;
-      ctx.strokeRect(r.x * scale, r.y * scale, r.size * scale, r.size * scale);
-      ctx.globalAlpha = 0.35;
-      for (let i = 1; i < 8; i++) {
-        ctx.beginPath();
-        ctx.moveTo(r.x * scale + i * cs, r.y * scale);
-        ctx.lineTo(r.x * scale + i * cs, (r.y + r.size) * scale);
-        ctx.moveTo(r.x * scale, r.y * scale + i * cs);
-        ctx.lineTo((r.x + r.size) * scale, r.y * scale + i * cs);
-        ctx.stroke();
+    state.games.forEach((g, i) => {
+      const r = g.rect;
+      if (!r) {
+        return;
       }
-      ctx.globalAlpha = 1;
-    }
+      const isCur = i === state.cur;
+      ctx.strokeStyle = isCur ? '#1e88e5' : '#9aa0a6';
+      ctx.lineWidth = isCur ? 3 : 1.5;
+      ctx.strokeRect(r.x * scale, r.y * scale, r.size * scale, r.size * scale);
+      if (isCur) {
+        const cs = (r.size / 8) * scale;
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 1;
+        for (let k = 1; k < 8; k++) {
+          ctx.beginPath();
+          ctx.moveTo(r.x * scale + k * cs, r.y * scale);
+          ctx.lineTo(r.x * scale + k * cs, (r.y + r.size) * scale);
+          ctx.moveTo(r.x * scale, r.y * scale + k * cs);
+          ctx.lineTo((r.x + r.size) * scale, r.y * scale + k * cs);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+      if (state.games.length > 1) {
+        const fs = Math.max(12, Math.round(r.size * scale * 0.16));
+        ctx.font = 'bold ' + fs + 'px sans-serif';
+        ctx.fillStyle = isCur ? '#1e88e5' : '#5f5953';
+        ctx.fillText(String(i + 1), r.x * scale + 3, r.y * scale + fs);
+      }
+    });
   }
 
   function loadProfiles() {
@@ -433,63 +577,68 @@
     return null;
   }
 
-  function runClassify() {
+  function classifyGame(g) {
     const profiles = loadProfiles();
     let chosen = $('profileSel').value;
-    let result = V.classify(state.img, state.rect, null);
+    let result = V.classify(state.img, g.rect, null);
     if (!chosen) {
       chosen = nearestProfile(result.signature) || '';
     }
     if (chosen && profiles[chosen]) {
-      result = V.classify(state.img, state.rect, profiles[chosen].examples);
+      result = V.classify(state.img, g.rect, profiles[chosen].examples);
       $('learnNote').textContent = 'Використано джерело «' + chosen + '».';
       $('profileName').value = chosen;
     } else {
       $('learnNote').textContent = '';
     }
-    state.cells = result.cells;
-    state.signature = result.signature;
-    state.orientation = V.guessOrientation(state.cells, state.rect.playingParity);
-    positionFromCells();
-    $('flipBtn').disabled = false;
-    $('learnBtn').disabled = false;
+    g.cells = result.cells;
+    g.signature = result.signature;
+    g.orientation = V.guessOrientation(g.cells, g.rect.playingParity);
+    positionFromCells(g);
   }
 
-  function positionFromCells() {
-    const turn = state.pos.turn;
-    state.pos = R.emptyPosition();
-    state.pos.turn = turn;
-    for (const cl of state.cells) {
+  function positionFromCells(g) {
+    const turn = g.pos.turn;
+    g.pos = R.emptyPosition();
+    g.pos.turn = turn;
+    for (const cl of g.cells) {
       if (cl.label) {
-        const s = V.cellToSquare(cl.col, cl.row, state.rect.playingParity, state.orientation);
-        state.pos.pieces[s] = cl.label;
+        const s = V.cellToSquare(cl.col, cl.row, g.rect.playingParity, g.orientation);
+        g.pos.pieces[s] = cl.label;
       }
     }
-    renderBoard();
   }
 
   async function handleImage(img) {
     state.img = img;
-    state.rect = null;
+    state.games = [newGame(null)];
+    state.cur = 0;
+    $('movesText').value = '';
+    $('eventName').value = '';
     $('drop').classList.add('has-img');
     drawView();
-    setStatus('Шукаю дошку…');
+    renderBoard();
+    setStatus('Шукаю дошки…');
     await new Promise((r) => setTimeout(r, 30));
-    const rect = V.detectBoard(img);
-    if (!rect) {
+    const boards = V.detectBoards(img);
+    $('frameRow').hidden = false;
+    if (boards.length === 0) {
       setStatus('Дошку не знайдено. Натисніть «Збільшити» і обведіть дошку мишкою від кута до кута.', true);
-      $('frameRow').hidden = false;
       return;
     }
-    state.rect = rect;
-    $('frameRow').hidden = false;
-    drawView();
-    runClassify();
-    const count = Object.keys(state.pos.pieces).length;
-    if (rect.confident) {
-      setStatus('Дошку знайдено, шашок: ' + count + '. Порівняйте з дошкою ліворуч.');
+    state.games = boards.map((b) => newGame(b));
+    for (const g of state.games) {
+      classifyGame(g);
+    }
+    selectGame(0);
+    $('learnBtn').disabled = false;
+    const unsure = boards.some((b) => !b.confident);
+    if (boards.length > 1) {
+      setStatus('Знайдено дошок: ' + boards.length + '. Перемикайте позиції кнопками над дошкою.' + (unsure ? ' Деякі рамки неточні: перевірте.' : ''), unsure);
+    } else if (unsure) {
+      setStatus('Дошку знайдено неточно (шашок: ' + Object.keys(G().pos.pieces).length + '). Натисніть «Збільшити» і обведіть дошку мишкою від кута до кута.', true);
     } else {
-      setStatus('Дошку знайдено неточно (шашок: ' + count + '). Натисніть «Збільшити» і обведіть дошку мишкою від кута до кута.', true);
+      setStatus('Дошку знайдено, шашок: ' + Object.keys(G().pos.pieces).length + '. Порівняйте з дошкою ліворуч.');
     }
     $('ocrBtn').disabled = false;
     runOcr();
@@ -514,38 +663,45 @@
     }
   });
 
-  // Manual board selection by dragging on the image.
+  // Click on a board in the small picture selects it; dragging in the enlarged picture sets the current frame.
   let dragStart = null;
-  $('view').addEventListener('mousedown', (e) => {
+  function viewPoint(e) {
     const b = $('view').getBoundingClientRect();
-    dragStart = { x: e.clientX - b.left, y: e.clientY - b.top };
+    const scale = Number($('view').dataset.scale) * (b.width / $('view').width);
+    return { x: (e.clientX - b.left) / scale, y: (e.clientY - b.top) / scale, scale };
+  }
+  $('view').addEventListener('mousedown', (e) => {
+    dragStart = viewPoint(e);
   });
   window.addEventListener('mouseup', (e) => {
     if (!dragStart || !state.img) {
       dragStart = null;
       return;
     }
-    const b = $('view').getBoundingClientRect();
-    const x2 = e.clientX - b.left;
-    const y2 = e.clientY - b.top;
-    const scale = Number($('view').dataset.scale) * (b.width / $('view').width);
-    const size = Math.max(Math.abs(x2 - dragStart.x), Math.abs(y2 - dragStart.y)) / scale;
-    const x = Math.min(dragStart.x, x2) / scale;
-    const y = Math.min(dragStart.y, y2) / scale;
+    const p = viewPoint(e);
+    const start = dragStart;
     dragStart = null;
-    if (size < 40) {
+    const size = Math.max(Math.abs(p.x - start.x), Math.abs(p.y - start.y));
+    if (size * p.scale < 20) {
+      const hit = state.games.findIndex((g) => g.rect && p.x >= g.rect.x && p.x <= g.rect.x + g.rect.size && p.y >= g.rect.y && p.y <= g.rect.y + g.rect.size);
+      if (hit >= 0 && hit !== state.cur) {
+        selectGame(hit);
+      }
       return;
     }
-    // Decide which parity is playing for the manual rectangle.
-    const p0 = Object.assign({ x, y, size, playingParity: 0 });
-    const p1 = Object.assign({ x, y, size, playingParity: 1 });
+    const x = Math.min(start.x, p.x);
+    const y = Math.min(start.y, p.y);
+    const p0 = { x, y, size, playingParity: 0 };
+    const p1 = { x, y, size, playingParity: 1 };
     const c0 = V.classify(state.img, p0, null).cells.filter((c) => c.label).length;
     const c1 = V.classify(state.img, p1, null).cells.filter((c) => c.label).length;
-    state.rect = c1 >= c0 ? p1 : p0;
-    drawView();
-    runClassify();
+    const g = G();
+    g.rect = c1 >= c0 ? p1 : p0;
+    classifyGame(g);
+    $('flipBtn').disabled = false;
     setEnlarged(false);
-    setStatus('Рамку задано вручну, шашок: ' + Object.keys(state.pos.pieces).length + '.');
+    renderBoard();
+    setStatus('Рамку позиції ' + (state.cur + 1) + ' задано вручну, шашок: ' + Object.keys(g.pos.pieces).length + '.');
   });
   window.addEventListener('resize', drawView);
 
@@ -583,6 +739,42 @@
     return tesseractLoading;
   }
 
+  // Put OCR text into games: "001. ..." goes to position 1, and so on.
+  function distributeText(text) {
+    const numbered = R.splitSolutions(text);
+    const keys = Object.keys(numbered).map(Number).sort((a, b) => a - b);
+    let filled = 0;
+    if (keys.length > 0) {
+      // numbering may not start at 1 (a later page of a book): map by order
+      keys.forEach((k, i) => {
+        const g = state.games[i];
+        if (g) {
+          g.movesText = numbered[k].replace(/\s+/g, ' ');
+          if (!g.name) {
+            g.name = 'Задача ' + k;
+          }
+          filled++;
+        }
+      });
+      return filled;
+    }
+    const g = state.games[0];
+    if (R.isProblemNotation(text)) {
+      g.movesText = text.replace(/\s+/g, ' ').trim();
+      return 1;
+    }
+    const tokens = R.extractMoves(text);
+    if (tokens.length === 0) {
+      return 0;
+    }
+    g.movesText = tokens.join(' ');
+    autoTurnFromMoves(g);
+    // Show moves recovered by the rules instead of raw OCR guesses like "a?".
+    const played = R.playMoves(g.pos, tokens).results;
+    g.movesText = played.map((res) => res.notation || res.text).join(' ');
+    return 1;
+  }
+
   async function runOcr() {
     if (!state.img) {
       return;
@@ -593,23 +785,21 @@
     try {
       await loadTesseract();
       const worker = await window.Tesseract.createWorker('eng');
-      await worker.setParameters({ tessedit_char_whitelist: 'abcdefghABCDEFGH0123456789-:x. ' });
-      const canvas = V.maskedForOcr(state.img, state.rect);
+      await worker.setParameters({ tessedit_char_whitelist: 'abcdefghABCD0123456789-:x.,!?()+=/ ' });
+      const rects = state.games.map((g) => g.rect).filter(Boolean);
+      const canvas = V.maskedForOcr(state.img, rects);
       const { data } = await worker.recognize(canvas);
       await worker.terminate();
       window.lastOcrText = data.text;
-      const tokens = R.extractMoves(data.text);
-      if (tokens.length === 0) {
+      const filled = distributeText(data.text);
+      if (filled === 0) {
         note.textContent = 'Ходів у тексті не знайдено.';
+      } else if (state.games.length > 1) {
+        note.textContent = 'Ходи знайдено для позицій: ' + filled + ' з ' + state.games.length + '.';
       } else {
-        $('movesText').value = tokens.join(' ');
-        note.textContent = 'Знайдено ходів: ' + tokens.length + '.';
-        autoTurnFromMoves();
-        // Show moves recovered by the rules instead of raw OCR guesses like "a?".
-        const played = R.playMoves(state.pos, tokens).results;
-        $('movesText').value = played.map((res) => res.notation || res.text).join(' ');
-        renderBoard();
+        note.textContent = 'Ходи знайдено.';
       }
+      selectGame(state.cur);
     } catch (err) {
       note.textContent = 'Помилка OCR: ' + err.message;
     } finally {
@@ -625,21 +815,29 @@
       $('learnNote').textContent = 'Вкажіть назву джерела.';
       return;
     }
-    if (!state.cells) {
+    const profiles = loadProfiles();
+    let p = profiles[name];
+    let added = 0;
+    for (const g of state.games) {
+      if (!g.cells) {
+        continue;
+      }
+      p = p || { signature: g.signature, examples: [] };
+      for (const cl of g.cells) {
+        const s = V.cellToSquare(cl.col, cl.row, g.rect.playingParity, g.orientation);
+        p.examples.push({ thumb: cl.features.thumb.map((v) => Math.round(v * 100) / 100), label: g.pos.pieces[s] || '' });
+      }
+      p.signature = g.signature;
+      added++;
+    }
+    if (!p) {
       return;
     }
-    const profiles = loadProfiles();
-    const p = profiles[name] || { signature: state.signature, examples: [] };
-    for (const cl of state.cells) {
-      const s = V.cellToSquare(cl.col, cl.row, state.rect.playingParity, state.orientation);
-      p.examples.push({ thumb: cl.features.thumb.map((v) => Math.round(v * 100) / 100), label: state.pos.pieces[s] || '' });
-    }
     p.examples = p.examples.slice(-3200);
-    p.signature = state.signature;
     profiles[name] = p;
     saveProfiles(profiles);
     renderProfiles(name);
-    $('learnNote').textContent = 'Збережено для «' + name + '». Діаграм у навчанні: ' + Math.round(p.examples.length / 32) + '.';
+    $('learnNote').textContent = 'Збережено для «' + name + '» (позицій: ' + added + '). Діаграм у навчанні: ' + Math.round(p.examples.length / 32) + '.';
   });
   $('forgetBtn').addEventListener('click', () => {
     const name = $('profileSel').value || $('profileName').value.trim();
@@ -652,15 +850,40 @@
     }
   });
   $('profileSel').addEventListener('change', () => {
-    if (state.img && state.rect) {
-      runClassify();
+    if (!state.img) {
+      return;
     }
+    for (const g of state.games) {
+      if (g.rect) {
+        classifyGame(g);
+      }
+    }
+    renderBoard();
   });
 
   // ---------- export ----------
-  function currentPdn() {
-    validateMoves();
-    return R.toPDN({ start: state.pos, moves: state.lastPdnMoves, event: $('eventName').value.trim() });
+  $('eventName').addEventListener('input', () => {
+    G().name = $('eventName').value;
+  });
+
+  function gamePdn(g, i) {
+    const check = validateGame(g);
+    return R.toPDN({
+      start: g.pos,
+      moves: check.pdnMoves,
+      result: check.result,
+      comment: check.comment,
+      event: g.name.trim() || (state.games.length > 1 ? 'Позиція ' + (i + 1) : ''),
+    });
+  }
+
+  function allPdn() {
+    return state.set.concat(state.games.map(gamePdn)).join('\n');
+  }
+
+  function updateDownloadLabel() {
+    const n = state.set.length + state.games.length;
+    $('downloadBtn').textContent = n > 1 ? 'Завантажити файл .pdn (позицій: ' + n + ')' : 'Завантажити файл .pdn';
   }
 
   function download(text, name) {
@@ -674,33 +897,34 @@
   }
 
   function fileName() {
-    const base = $('eventName').value.trim().replace(/[^\p{L}\p{N}\- ]/gu, '').trim() || 'position';
+    const first = state.games[0].name.trim() || $('eventName').value.trim();
+    const base = first.replace(/[^\p{L}\p{N}\- ]/gu, '').trim() || 'positions';
     return base.replace(/\s+/g, '-') + '.pdn';
   }
 
   $('downloadBtn').addEventListener('click', () => {
-    if (state.set.length > 0) {
-      const cur = currentPdn();
-      const alreadyAdded = state.set[state.set.length - 1] === cur;
-      const games = alreadyAdded ? state.set : state.set.concat([cur]);
-      download(games.join('\n'), fileName());
-      return;
-    }
-    download(currentPdn(), fileName());
+    download(allPdn(), fileName());
   });
   $('copyBtn').addEventListener('click', async () => {
-    await navigator.clipboard.writeText(currentPdn());
+    await navigator.clipboard.writeText(allPdn());
     $('copyBtn').textContent = 'Скопійовано';
     setTimeout(() => { $('copyBtn').textContent = 'Скопіювати текст файлу'; }, 1500);
   });
   $('addSetBtn').addEventListener('click', () => {
-    state.set.push(currentPdn());
-    $('setList').textContent = 'У наборі позицій: ' + state.set.length + '. «Завантажити файл .pdn» збереже їх усі разом із поточною.';
+    state.games.forEach((g, i) => {
+      state.set.push(gamePdn(g, i));
+    });
+    $('setList').textContent = 'У наборі позицій: ' + state.set.length + '. Вставте наступний скріншот; «Завантажити» збереже набір разом із ним.';
+    state.games = [newGame(null)];
+    state.cur = 0;
+    selectGame(0);
   });
 
+  window.__checkers = state; // for debugging in the console
+  window.__checkersPdn = () => allPdn();
   renderLabels();
   renderProfiles('');
-  renderBoard();
+  selectGame(0);
 })();
 </script>
 </body>

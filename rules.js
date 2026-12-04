@@ -402,16 +402,301 @@
     return toFEN(a) === toFEN(b);
   }
 
-  // Build PDN text for one game. moves = array of normalized notations.
+  // ---------- book problem notation ----------
+  // "c5!, d6!!(c5) hd2(e7) e3(cb4A) h6(g7, c5) c7/d8+ A(ab4) d4+"
+  // Outside parentheses: moves of the side to move; inside: the opponent.
+  // A move may name only its destination (optionally with the source file:
+  // "hd2"). A missing reply (comma, two moves in a row) is the forced move.
+  // A capital letter after a move marks a variation given later as "A(...)".
+
+  const CYR_LOWER = { 'а': 'a', 'в': 'b', 'с': 'c', 'д': 'd', 'е': 'e', 'ф': 'f', 'г': 'g', 'һ': 'h', 'н': 'h' };
+  const CYR_UPPER = { 'А': 'A', 'В': 'B', 'С': 'C', 'Д': 'D' };
+
+  function isProblemNotation(text) {
+    const t = String(text);
+    if (/[()]/.test(t)) {
+      return true;
+    }
+    // a bare destination square ("c5!") never appears in ordinary game records
+    return /(^|[\s,])[a-h]?[a-h][1-8][!?]*(?=[\s,+=]|$)/.test(t);
+  }
+
+  function tokenizeProblem(text) {
+    const t = String(text)
+      .replace(/[авсдефгһн]/g, (ch) => CYR_LOWER[ch])
+      .replace(/[АВСД]/g, (ch) => CYR_UPPER[ch])
+      .replace(/[x×]/g, ':')
+      .replace(/[–—]/g, '-')
+      .replace(/!(?:1|l|I|\|)/g, '!!'); // OCR reads "!!" as "!1"
+    const tokens = [];
+    // Rank may be misread as a letter ("fa+" for "f4+", "hfd" for "hf4"): it becomes '?'.
+    const moveRe = /^([a-h])?([a-h])([1-8?]|[a-z](?=[^a-z0-9]|$))((?:[-:][a-h][1-8?])*)([!?]*)([+=])?([A-D](?![a-z(]))?/;
+    // File misread as "1" ("18" for "f8"): becomes '?'.
+    const digitRe = /^1([1-8])([!?]*)([+=])?(?=[\s,()+=!?]|$)/;
+    let i = 0;
+    while (i < t.length) {
+      const ch = t[i];
+      if (ch === '(' || ch === ')' || ch === '/') {
+        tokens.push({ type: ch });
+        i++;
+        continue;
+      }
+      if ((ch === '+' || ch === '=') && tokens.length > 0) {
+        tokens.push({ type: 'term', value: ch });
+        i++;
+        continue;
+      }
+      if (/[A-D]/.test(ch) && /^\s*\(/.test(t.slice(i + 1))) {
+        tokens.push({ type: 'var', letter: ch });
+        i++;
+        continue;
+      }
+      const prev = i > 0 ? t[i - 1] : ' ';
+      const atWordStart = !/[a-z0-9]/i.test(prev);
+      const m = /[a-h]/.test(ch) && atWordStart ? moveRe.exec(t.slice(i)) : null;
+      if (m) {
+        const next = t[i + m[0].length] || ' ';
+        if (!/[a-z0-9]/i.test(next)) {
+          const rank = /[1-8?]/.test(m[3]) ? m[3] : '?';
+          tokens.push({
+            type: 'move',
+            text: m[0].replace(/[+=]?[A-D]?$/, '').replace(/[!?]+$/, ''),
+            from: m[4] ? null : (m[1] || null),
+            sq: m[2] + rank,
+            rest: m[4] ? m[4].split(/[-:]/).filter(Boolean) : [],
+            ann: m[5] || '',
+            term: m[6] || '',
+            marker: m[7] || '',
+          });
+          i += m[0].length;
+          continue;
+        }
+      }
+      const d = ch === '1' && /[\s,(]/.test(prev) ? digitRe.exec(t.slice(i)) : null;
+      if (d) {
+        tokens.push({ type: 'move', text: d[0].replace(/[+=]$/, ''), from: null, sq: '?' + d[1], rest: [], ann: d[2] || '', term: d[3] || '', marker: '' });
+        i += d[0].length;
+        continue;
+      }
+      i++;
+    }
+    return tokens;
+  }
+
+  // -> { main: [item], vars: { A: [item] }, result }
+  function parseProblem(text) {
+    const tokens = tokenizeProblem(text);
+    const out = { main: [], vars: {}, result: '' };
+    let line = out.main;
+    let depth = 0;
+    let closed = false; // current line ended with + or =
+    let alt = false;
+    let last = null;
+    for (const tk of tokens) {
+      if (tk.type === 'var') {
+        line = out.vars[tk.letter] = [];
+        closed = false;
+        depth = 0;
+        continue;
+      }
+      if (closed) {
+        continue; // source notes after the solution ("Facebook, 07.12.2025")
+      }
+      if (tk.type === '(') {
+        depth++;
+      } else if (tk.type === ')') {
+        depth = Math.max(0, depth - 1);
+      } else if (tk.type === '/') {
+        alt = true;
+      } else if (tk.type === 'term') {
+        if (last) {
+          last.term = tk.value;
+        }
+        if (depth === 0) {
+          closed = true;
+          if (line === out.main) {
+            out.result = tk.value;
+          }
+        }
+      } else if (tk.type === 'move') {
+        const item = Object.assign({ depth, alt }, tk);
+        alt = false;
+        line.push(item);
+        last = item;
+        if (item.term && depth === 0) {
+          closed = true;
+          if (line === out.main) {
+            out.result = item.term;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function matchItem(pos, item) {
+    const legal = generateMoves(pos);
+    const matches = legal.filter((m) => {
+      const end = m.path[m.path.length - 1];
+      if (item.rest.length > 0) {
+        const sqs = [item.sq].concat(item.rest);
+        return sqMatch(m.path[0], sqs[0]) && sqMatch(end, sqs[sqs.length - 1]) && containsInOrder(m.path, sqs);
+      }
+      if (!sqMatch(end, item.sq)) {
+        return false;
+      }
+      return !item.from || m.path[0][0] === item.from;
+    });
+    return { legal, matches };
+  }
+
+  function sideName(turn) {
+    return turn === 'w' ? 'білих' : 'чорних';
+  }
+
+  // Play one line. Returns { moves: [{n, ann, auto, term}], error, markers }
+  function playLine(start, items, mainSide) {
+    let pos = clonePos(start);
+    const moves = [];
+    const markers = {};
+    for (let k = 0; k < items.length; k++) {
+      const item = items[k];
+      if (item.alt) {
+        // "c7/d8": d8 is an alternative to the previous move
+        const prevStart = moves.length > 0 ? moves[moves.length - 1].posBefore : null;
+        if (prevStart) {
+          const { matches } = matchItem(prevStart, item);
+          if (matches.length === 1) {
+            const prevMove = moves[moves.length - 1];
+            prevMove.vars = prevMove.vars || [];
+            prevMove.vars.push([{ n: notation(matches[0]), ann: item.ann, term: item.term }]);
+          }
+        }
+        continue;
+      }
+      const side = item.depth > 0 ? (mainSide === 'w' ? 'b' : 'w') : mainSide;
+      if (pos.turn !== side) {
+        const forced = generateMoves(pos);
+        if (forced.length !== 1) {
+          return {
+            moves, markers,
+            error: {
+              item: item.text,
+              message: 'перед ходом «' + item.text + '» пропущено хід ' + sideName(pos.turn) + ', але він не єдиний',
+              legal: forced.map(notation),
+            },
+          };
+        }
+        moves.push({ n: notation(forced[0]), ann: '', auto: true, posBefore: pos });
+        pos = applyMove(pos, forced[0]);
+      }
+      const { legal } = matchItem(pos, item);
+      let { matches } = matchItem(pos, item);
+      const hasWildcard = item.sq.includes('?') || item.rest.some((x) => x.includes('?'));
+      if (matches.length > 1 && hasWildcard) {
+        // OCR lost a character: keep the reading with which the rest of the solution plays through.
+        const fits = matches.filter((m) => !playLine(applyMove(pos, m), items.slice(k + 1), mainSide).error);
+        if (fits.length === 1) {
+          matches = fits;
+        }
+      }
+      if (matches.length !== 1) {
+        const why = matches.length === 0 ? 'неможливий' : 'неоднозначний';
+        return {
+          moves, markers,
+          error: {
+            item: item.text,
+            message: 'хід ' + sideName(pos.turn) + ' «' + item.text + '» ' + why,
+            legal: (matches.length > 1 ? matches : legal).map(notation),
+          },
+        };
+      }
+      const mv = { n: notation(matches[0]), ann: item.ann, term: item.term, auto: false, posBefore: pos };
+      moves.push(mv);
+      if (item.marker) {
+        markers[item.marker] = mv;
+      }
+      pos = applyMove(pos, matches[0]);
+    }
+    return { moves, markers, error: null, finalPos: pos };
+  }
+
+  // Full problem: main line plus lettered variations attached to their moves.
+  function playProblem(start, text) {
+    const parsed = parseProblem(text);
+    const mainSide = start.turn;
+    const main = playLine(start, parsed.main, mainSide);
+    const varErrors = [];
+    for (const [letter, items] of Object.entries(parsed.vars)) {
+      const at = main.markers[letter];
+      if (!at) {
+        varErrors.push({ letter, message: 'варіант ' + letter + ' не прив\'язаний до ходу' });
+        continue;
+      }
+      const v = playLine(at.posBefore, items, mainSide);
+      at.vars = at.vars || [];
+      at.vars.push(v.moves);
+      if (v.error) {
+        varErrors.push({ letter, message: 'варіант ' + letter + ': ' + v.error.message, legal: v.error.legal });
+      }
+    }
+    return { moves: main.moves, error: main.error, varErrors, result: parsed.result, parsed };
+  }
+
+  // Split a page of solutions "001. ... 002. ..." into { 1: '...', 2: '...' }.
+  function splitSolutions(text) {
+    const out = {};
+    const re = /(?:^|[^\d])(\d{3})\s*[.,]/g;
+    const marks = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      marks.push({ n: Number(m[1]), at: m.index + m[0].length });
+    }
+    marks.forEach((mk, i) => {
+      const end = i + 1 < marks.length ? marks[i + 1].at - 5 : text.length;
+      out[mk.n] = text.slice(mk.at, end).trim();
+    });
+    return out;
+  }
+
+  // ---------- PDN ----------
+  // moves: strings or { n, ann, vars: [[move...]] }
+  function movetext(moves, turn, num) {
+    const out = [];
+    let needNum = true;
+    for (const raw of moves) {
+      const m = typeof raw === 'string' ? { n: raw } : raw;
+      if (turn === 'w') {
+        out.push(num + '. ' + m.n + (m.ann || ''));
+      } else if (needNum) {
+        out.push(num + '... ' + m.n + (m.ann || ''));
+      } else {
+        out.push(m.n + (m.ann || ''));
+      }
+      needNum = false;
+      for (const v of m.vars || []) {
+        out.push('(' + movetext(v, turn, num) + ')');
+        needNum = true;
+      }
+      if (turn === 'b') {
+        num++;
+      }
+      turn = turn === 'w' ? 'b' : 'w';
+    }
+    return out.join(' ');
+  }
+
+  // Build PDN text for one game.
   function toPDN(opts) {
     const start = opts.start;
     const moves = opts.moves || [];
+    const result = opts.result || '*';
     const tags = [
       ['Event', opts.event || ''],
       ['Date', opts.date || '????.??.??'],
       ['White', opts.white || ''],
       ['Black', opts.black || ''],
-      ['Result', '*'],
+      ['Result', result],
       ['GameType', '25'],
     ];
     if (!samePosition(start, initialPosition())) {
@@ -419,24 +704,12 @@
       tags.push(['FEN', toFEN(start)]);
     }
     const lines = tags.map(([k, v]) => '[' + k + ' "' + String(v).replace(/"/g, "'") + '"]');
-    const body = [];
-    let num = 1;
-    let turn = start.turn;
-    moves.forEach((m, i) => {
-      if (turn === 'w') {
-        body.push(num + '. ' + m);
-      } else {
-        if (i === 0) {
-          body.push(num + '... ' + m);
-        } else {
-          body.push(m);
-        }
-        num++;
-      }
-      turn = turn === 'w' ? 'b' : 'w';
-    });
-    body.push('*');
-    return lines.join('\n') + '\n\n' + wrap(body.join(' '), 80) + '\n';
+    let body = movetext(moves, start.turn, 1);
+    if (opts.comment) {
+      body = '{' + String(opts.comment).replace(/[{}]/g, '') + '} ' + body;
+    }
+    body = (body ? body + ' ' : '') + result;
+    return lines.join('\n') + '\n\n' + wrap(body, 80) + '\n';
   }
 
   function wrap(text, width) {
@@ -463,6 +736,7 @@
     generateMoves, applyMove, notation, findMove, playMoves,
     normalizeMoveText, parseMoveText, extractMoves,
     toFEN, fromFEN, samePosition, toPDN,
+    isProblemNotation, parseProblem, playProblem, splitSolutions, movetext,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

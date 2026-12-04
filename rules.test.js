@@ -118,4 +118,51 @@ test('ambiguous wildcard is reported, not guessed', () => {
   assert.strictEqual(results[0].status, 'error');
 });
 
+const BOOK = [
+  ['W:Wa1,c1,g1,b2,d2,e3,d4,f4,e5:Bh2,g3,g5,d6,h6,a7,c7,e7', 'c5!, d6!!(c5) d4!!(e1) d2, h4(b6) d8(c5) a5(a3) e1!!(d4) d2(e3) f4+ Фейсбук, 07.12.2025, МІФ-2, 10.12.2025', 19],
+  ['W:Wc1,e1,g1,g3,b4,d4,a5,c5:Ba3,h4,d6,a7,c7,e7,g7,d8', 'e5!!(f2) g3!, d6!!(e5) b6!!(a7:c5) h6(d4) hd2(e7) h6!(c3) g7(ab2, d2) c3, c5(f6) d6(g5) c7(f4) b8(e3) f2, a7+ Фейсбук, 16.05.2025', 31],
+  ['W:Wa1,e1,g1,f2,c3,b4,d4,a5,c5,b6:Bb2,e3,f4,e5,f6,a7,c7,d8,h8', 'h2, f2, f2, e7(a3) f8(b6, b6) h6(g7, c5, c5) hg3!!(ed4A) f4!(c3B) e3(b4) e5(a3) d6(ab2), d4, c3(d6) d4+ A(cd4) b2+ B(b4) e5!, b2(e5) e3(a3) c3+ Фейсбук, 22.03.2025, МІФ-2, 23.03.2025', 33],
+  ['W:Wc1,g1,b2,d2,h2,c3,d4,g5,f6,h6:Ba3,b4,h4,a5,c5,e5,b6,g7,f8,h8', 'g3!!(f2) e3(f4) e7, f8, e5, g5, h6(e3) f4, e3, fg5, e3(cb4A) hf4(a3) e5(b4) f6(c5) fd4(g7) h8(d4) c5+ A(ab4) d4, c7/d8+ Фейсбук, 14.02.2025', 33],
+];
+
+BOOK.forEach(([fen, sol, halfMoves], i) => {
+  test('book problem ' + (i + 1) + ' plays fully (forced moves, file hints, variations)', () => {
+    const r = R.playProblem(R.fromFEN(fen), sol);
+    assert.strictEqual(r.error, null, r.error && r.error.message);
+    assert.deepStrictEqual(r.varErrors, []);
+    assert.strictEqual(r.moves.length, halfMoves);
+    assert.strictEqual(r.result, '+');
+  });
+});
+
+test('problem variations land in PDN', () => {
+  const r = R.playProblem(R.fromFEN(BOOK[2][0]), BOOK[2][1]);
+  const pdn = R.toPDN({ start: R.fromFEN(BOOK[2][0]), moves: r.moves, result: '2-0' });
+  assert.ok(pdn.includes('(10... c5-d4 11. a1-b2)'));
+  assert.ok(pdn.includes('10. h2-g3!!'));
+  assert.ok(pdn.trim().endsWith('2-0'));
+});
+
+test('isProblemNotation tells formats apart', () => {
+  assert.ok(R.isProblemNotation('c5!, d6!!(c5) d4'));
+  assert.ok(!R.isProblemNotation('1. c3-d4 f6-e5 2. d4:f6'));
+});
+
+test('splitSolutions maps 001., 002. to numbers', () => {
+  const m = R.splitSolutions('001. c5!, d6 f4+ Facebook 002. e5!!(f2) a7+ text');
+  assert.ok(m[1].startsWith('c5!'));
+  assert.ok(m[2].startsWith('e5!!(f2)'));
+});
+
+test('OCR misreads in book notation are recovered', () => {
+  const ocr1 = 'c5!, d6!!(c5) d4!!(e1) d2, h4(b6) d8(c5) a5(a3) e1!!(d4) d2(e3) fa+ Decbx, 07.12.2025, 1D-2, 10.12.2025';
+  const r1 = R.playProblem(R.fromFEN(BOOK[0][0]), ocr1);
+  assert.strictEqual(r1.error, null);
+  assert.strictEqual(r1.moves[r1.moves.length - 1].n, 'd2:f4');
+  const ocr4 = 'g3!1(f2) e3(f4) e7, 18, e5, g5, h6(e3) f4, e3, fg5, e3(cb4A) hfd(a3) e5(b4) f6(c5) fd4(g7) h8(d4) c5+ A(ab4) d4, c7/d8+ Decbx, 14.02.2025';
+  const r4 = R.playProblem(R.fromFEN(BOOK[3][0]), ocr4);
+  assert.strictEqual(r4.error, null, r4.error && r4.error.message);
+  assert.strictEqual(r4.moves.length, BOOK[3][2]);
+});
+
 console.log('\n' + passed + ' passed');

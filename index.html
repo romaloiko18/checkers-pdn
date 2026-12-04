@@ -181,6 +181,18 @@
       </div>
     </section>
 
+    <section class="panel" aria-labelledby="solveTitle">
+      <h2 id="solveTitle">Знайти розв'язок</h2>
+      <p class="note" style="margin-top:0">Програма перебирає всі ходи обох сторін і показує лише доведений результат.</p>
+      <div class="row" id="solveRow">
+        <button data-goal="w">Виграють білі</button>
+        <button data-goal="b">Виграють чорні</button>
+        <button data-goal="draw">Нічия</button>
+        <button id="stopSolveBtn" hidden>Зупинити</button>
+      </div>
+      <div id="solveNote" class="note" role="status" style="margin-top:8px"></div>
+    </section>
+
     <section class="panel" aria-labelledby="movesTitle">
       <h2 id="movesTitle">Ходи</h2>
       <label for="movesText">Ходи з картинки (можна виправити тут)</label>
@@ -228,8 +240,8 @@
   </div>
 </main>
 
-<script src="rules.js?v=16"></script>
-<script src="vision.js?v=16"></script>
+<script src="rules.js?v=17"></script>
+<script src="vision.js?v=17"></script>
 <script>
 (function () {
   'use strict';
@@ -585,6 +597,17 @@
       return res;
     }
     const R = E(g);
+    // A solution found by the solver: already proven, keep its variations.
+    const solvedHere = g.solved && g.solved.text === text && g.solved.fen === R.toFEN(g.pos);
+    if (solvedHere) {
+      res.count = g.solved.moves.length;
+      res.pdnMoves = g.solved.moves;
+      res.chips = g.solved.moves.map((m) => ({ text: m.n, cls: 'ok' }));
+      res.result = g.solved.result;
+      res.comment = g.solved.comment;
+      g.check = res;
+      return res;
+    }
     if (R.isProblemNotation(text)) {
       const p = R.playProblem(g.pos, text);
       res.count = p.moves.length;
@@ -1117,6 +1140,98 @@
     }
     return { game: best, diff, message };
   }
+
+  // ---------- solver ----------
+  let solveWorker = null;
+
+  function stopSolve() {
+    if (solveWorker) {
+      solveWorker.terminate();
+      solveWorker = null;
+    }
+    $('stopSolveBtn').hidden = true;
+    document.querySelectorAll('#solveRow button[data-goal]').forEach((b) => {
+      b.disabled = false;
+    });
+  }
+
+  const SIDE = { w: 'Білі', b: 'Чорні' };
+
+  function startSolve(goal) {
+    stopSolve();
+    const g = G();
+    const R = E(g);
+    const fen = R.toFEN(g.pos);
+    const note = $('solveNote');
+    const pieces = Object.values(g.pos.pieces);
+    const bothSides = pieces.some((p) => p.toLowerCase() === 'w') && pieces.some((p) => p.toLowerCase() === 'b');
+    if (!bothSides) {
+      note.textContent = 'На дошці мають бути шашки обох кольорів.';
+      return;
+    }
+    document.querySelectorAll('#solveRow button[data-goal]').forEach((b) => {
+      b.disabled = true;
+    });
+    $('stopSolveBtn').hidden = false;
+    note.textContent = 'Шукаю…';
+    const timeMs = 60000;
+    solveWorker = new Worker('solver-worker.js?v=17');
+    solveWorker.onmessage = (e) => {
+      const msg = e.data;
+      if (msg.type === 'progress') {
+        note.textContent = 'Шукаю… розглянуто позицій: ' + msg.nodes.toLocaleString('uk-UA') + '.';
+        return;
+      }
+      stopSolve();
+      showSolveResult(g, goal, fen, msg.result);
+    };
+    solveWorker.postMessage({ variant: g.variant, fen, goal, timeMs });
+  }
+
+  function showSolveResult(g, goal, fen, r) {
+    const R = E(g);
+    const note = $('solveNote');
+    const who = goal === 'draw' ? '' : SIDE[goal];
+    if (r.status === 'win') {
+      const comment = who + ' виграють';
+      const text = R.movetext(r.moves, g.pos.turn, 1);
+      g.solved = { moves: r.moves, text, fen, result: goal === 'w' ? '2-0' : '0-2', comment };
+      g.movesText = text;
+      $('movesText').value = text;
+      const loser = goal === 'w' ? 'чорних' : 'білих';
+      let msg = 'Виграш доведено і перевірено: розібрано всі відповіді ' + loser + ', кожна закінчується виграшем. Найдовша лінія — ' + Math.ceil(r.plies / 2) + ' ходів; інші захисти — у дужках.';
+      if (r.duals.length > 0) {
+        msg += ' Побічні рішення: ' + r.duals.slice(0, 4).map((d) => d.move + ' або ' + d.also.join(', ')).join('; ') + '.';
+      }
+      note.textContent = msg;
+      state.ply = 0;
+      renderBoard();
+      return;
+    }
+    if (r.status === 'none') {
+      note.textContent = goal === 'draw'
+        ? 'Розв\'язку немає: суперник виграє при найкращій грі.'
+        : 'Розв\'язку немає: ' + who.toLowerCase() + ' не можуть виграти (перевірено всі варіанти).';
+      return;
+    }
+    if (r.status === 'draw') {
+      note.textContent = 'Нічию доведено: суперник не може виграти при жодній грі (перевірено всі варіанти).';
+      return;
+    }
+    if (r.status === 'unknown') {
+      note.textContent = 'Розв\'язку не знайдено за відведений час (розглянуто позицій: ' + (r.nodes || 0).toLocaleString('uk-UA') + '). Це не доказ, що його немає.';
+      return;
+    }
+    note.textContent = 'Помилка пошуку: ' + r.reason + '.';
+  }
+
+  document.querySelectorAll('#solveRow button[data-goal]').forEach((b) => {
+    b.addEventListener('click', () => startSolve(b.dataset.goal));
+  });
+  $('stopSolveBtn').addEventListener('click', () => {
+    stopSolve();
+    $('solveNote').textContent = 'Пошук зупинено.';
+  });
 
   async function runOcr() {
     if (!state.img) {

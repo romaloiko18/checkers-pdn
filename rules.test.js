@@ -183,6 +183,20 @@ test('findSolutions cuts solutions by format, keeps variations, drops links and 
   assert.deepStrictEqual(book, ['001. c5!, d6 f4+', '002. e5!!(f2) a7+']);
 });
 
+test('solver proves known problems and says honestly when it cannot', () => {
+  const S = require('./solver.js');
+  const nar = S.solve(R, R.fromFEN('W:WKa5,c5,c3,g3,a1,c1,e1:BKd8,e7,g7,e5,g5,f4,a3,h2'), 'w', { timeMs: 20000 });
+  assert.strictEqual(nar.status, 'win');
+  assert.strictEqual(nar.moves[0].n, 'c1-b2');
+  const shk = S.solve(R, R.fromFEN('W:WKa7,g7,b6,f6,g5:Bf8,Kd6,h6,a5,e5,d4'), 'w', { timeMs: 30000 });
+  assert.strictEqual(shk.status, 'win');
+  assert.strictEqual(shk.moves[0].n, 'f6-e7');
+  const lost = S.solve(R, R.fromFEN('W:Wc3:Bd4'), 'b', { timeMs: 5000 });
+  assert.notStrictEqual(lost.status, 'win'); // black is to lose a man at once
+  const quick = S.solve(R, R.fromFEN('W:Wa1:Bh8'), 'w', { timeMs: 1000 });
+  assert.strictEqual(quick.status, 'unknown');
+});
+
 // ---------- international 10x10 ----------
 const I = R.intl;
 const inot = (pos) => I.generateMoves(pos).map(I.notation).sort();

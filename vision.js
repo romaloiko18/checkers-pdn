@@ -533,7 +533,27 @@
     o.imageSmoothingEnabled = true;
     o.drawImage(canvas, 0, 0, out.width, out.height);
     const rects = Array.isArray(rect) ? rect : (rect ? [rect] : []);
-    o.fillStyle = '#fff';
+    // Paint boards over with the paper color, not white: on a beige newspaper
+    // scan a big white block makes the OCR binarizer treat the paper as ink.
+    const src = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const inBoard = (px, py) => rects.some((r) => px >= r.x && px < r.x + r.size && py >= r.y && py < r.y + r.size);
+    const rs = [];
+    const gs = [];
+    const bs = [];
+    const stride = Math.max(1, Math.round(Math.sqrt(canvas.width * canvas.height / 40000)));
+    for (let py = 0; py < canvas.height; py += stride) {
+      for (let px = 0; px < canvas.width; px += stride) {
+        if (inBoard(px, py)) {
+          continue;
+        }
+        const i = (py * canvas.width + px) * 4;
+        rs.push(src[i]);
+        gs.push(src[i + 1]);
+        bs.push(src[i + 2]);
+      }
+    }
+    const paper = rs.length ? 'rgb(' + median(rs) + ',' + median(gs) + ',' + median(bs) + ')' : '#fff';
+    o.fillStyle = paper;
     for (const r of rects) {
       const pad = r.size * 0.06;
       o.fillRect((r.x - pad) * scaleUp, (r.y - pad) * scaleUp, (r.size + 2 * pad) * scaleUp, (r.size + 2 * pad) * scaleUp);

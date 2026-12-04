@@ -26,5 +26,12 @@
       "W:WKd8,Ka7,g7,b6,f6,g5,Kf4:BKb8,f8,c7,h6,a5,d4"
     ],
     "note": "fmjd.org dias2 (Shkludov 2022): grey/blue squares, spiral pieces (white = orange), crown kings; problem + legality diagram ('Лег.')"
+  },
+  {
+    "file": "delpher-1939/01.jpg",
+    "fen": "B:W22,27,32,33,37:BK45,8,11",
+    "n": 10,
+    "note": "Delpher, Nieuwe Apeldoornsche courant 22-07-1939 (KB image service): 10x10 newsprint, hatched dark squares, outlined white discs, king = two stacked discs; 'Stand in cijfers' gives the position in text",
+    "todo": "white outlined discs on hatched squares not detected yet"
   }
 ]

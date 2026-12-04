@@ -226,6 +226,23 @@ test('10x10: ending on the last rank promotes', () => {
   assert.strictEqual(after.pieces['2'], 'W');
 });
 
+test('10x10: position from text (ranges, kings, counts, side to move)', () => {
+  const a = I.positionFromText('Zwart: 2, 3, 6/14, 16, 19, 23, 24 en 26.\nWit: 22, 28, 31/38, 40, 42, 43, 45, 46 en 48.');
+  assert.strictEqual(Object.keys(a.pieces).length, 32);
+  assert.strictEqual(a.pieces['10'], 'b');
+  assert.strictEqual(a.pieces['36'], 'w');
+  const b = I.positionFromText('Zwart een dam op 45 en twee schijven op 8 en 11. Wit vijf schijven op: 22, 27, 32, 33 en 37. Zwart aan zet speelde 11—16.');
+  assert.strictEqual(I.toFEN(b), 'B:W37,32,33,27,22:BK45,11,8');
+  const c = I.positionFromText('Zwart 5 schijven op 6, 16, 21, 25 en 35. Wit 5 schijven op 23, 31, 34, 37 en 39. Wit speelde 23—19 (25—30)');
+  assert.strictEqual(I.toFEN(c), 'W:W37,39,31,34,23:B35,21,25,16,6');
+});
+
+test('10x10: game record broken by comments is chained by move numbers', () => {
+  const t = '20. 34—29 23×34 21. 40×20 14×25 sans crainte de: (34—30, 38×20) qui perdrait 22. 43—39 10—15 Les blancs. 22. 15—20?';
+  const segs = I.findSolutions(t);
+  assert.ok(segs.includes('20. 34-29 23x34 21. 40x20 14x25 22. 43-39 10-15 22. 15-20?'), JSON.stringify(segs));
+});
+
 test('10x10: game record and PDN', () => {
   const moves = I.extractMoves('1. 32-28 19-23 2. 28x19 14x23');
   assert.deepStrictEqual(moves, ['32-28', '19-23', '28x19', '14x23']);

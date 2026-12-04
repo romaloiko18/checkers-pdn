@@ -114,6 +114,12 @@
 
   const samples = await (await fetch('expected.json', { cache: 'no-store' })).json();
   for (const s of samples) {
+    if (s.todo) {
+      const d = document.createElement('div');
+      d.textContent = 'todo ' + s.file + ': ' + s.todo;
+      out.appendChild(d);
+      continue;
+    }
     const img = await load(s.file + '?t=' + Date.now());
     if (s.boards) {
       const boards = Vision.detectBoards(img);
@@ -125,7 +131,9 @@
       continue;
     }
     const got = recognize(img);
-    report('sample: ' + s.file, Rules.toFEN(got).slice(2) === Rules.toFEN(Rules.fromFEN(s.fen)).slice(2), Rules.toFEN(got));
+    const E = s.n === 10 ? Rules.intl : Rules;
+    const sizeOk = (got.n || 8) === E.size;
+    report('sample: ' + s.file, sizeOk && E.toFEN(got).slice(2) === E.toFEN(E.fromFEN(s.fen)).slice(2), (got.n || 8) + ' ' + E.toFEN(got));
   }
 
   const sum = document.createElement('h2');

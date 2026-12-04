@@ -402,7 +402,9 @@
       let t = String(text).toLowerCase().replace(/[×:]/g, 'x').replace(/[–—]/g, '-');
       t = t.replace(/\s*([-x])\s*/g, '$1');
       t = t.replace(/(^|\s)\d+\.+/g, ' ');
-      return t.split(/\s+/).filter((w) => /^\d{1,2}([-x]\d{1,2})+$/.test(w) && parseMoveText(w));
+      return t.split(/\s+/)
+        .map((w) => w.replace(/[!?,;.)]+$/, '').replace(/^\(/, ''))
+        .filter((w) => /^\d{1,2}([-x]\d{1,2})+$/.test(w) && parseMoveText(w));
     }
     const cyr = { 'а': 'a', 'в': 'b', 'с': 'c', 'д': 'd', 'е': 'e', 'ф': 'f', 'г': 'g', 'һ': 'h', 'н': 'h' };
     let t = String(text).toLowerCase().replace(/[авсдефгһн]/g, (ch) => cyr[ch] || ch);
@@ -717,6 +719,130 @@
     return { moves: main.moves, error: main.error, varErrors, result: parsed.result, parsed };
   }
 
+  // Position written as text under a 10x10 diagram (Dutch / French / English):
+  //   "Zwart: 2, 3, 6/14, 16 en 26. Wit: 22, 28, 31/38 en 48."
+  //   "Zwart een dam op 45 en twee schijven op 8 en 11. Wit vijf schijven op: 22, 27."
+  // "6/14" is a range. Returns { white: {men, kings}, black: {...}, turn } or null.
+  const SIDE_WORDS = { zwart: 'b', noir: 'b', noirs: 'b', black: 'b', wit: 'w', blanc: 'w', blancs: 'w', white: 'w' };
+  const KING_WORDS = /^(dam|dammen|dame|dames|king|kings|d)$/;
+  const MAN_WORDS = /^(schijf|schijven|pion|pions|man|men|piece|pieces)$/;
+  const FILLER = /^(een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien|elf|twaalf|op|en|et|and|on|sur|à|a|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|one|two|three|four|five)$/;
+
+  function parsePositionText(text) {
+    if (!V.numeric) {
+      return null;
+    }
+    const words = String(text).toLowerCase()
+      .replace(/[–—]/g, '-')
+      .replace(/(\d)\s*\/\s*(\d)/g, '$1/$2')
+      .replace(/[:;,.()]/g, ' $& ')
+      .split(/\s+/)
+      .filter(Boolean);
+    const found = { w: null, b: null };
+    let side = null;
+    let mode = 'man';
+    let got = 0;
+    const max = N * N / 2;
+    const add = (n) => {
+      if (n >= 1 && n <= max) {
+        found[side][mode === 'king' ? 'kings' : 'men'].push(String(n));
+        got++;
+      }
+    };
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      // A side's list is read once; later mentions ("Zwart aan zet speelde
+      // 11-16") are ordinary text.
+      if (SIDE_WORDS[w] && !(found[SIDE_WORDS[w]] && found[SIDE_WORDS[w]].done)) {
+        if (side && got > 0) {
+          found[side].done = true;
+        }
+        side = SIDE_WORDS[w];
+        if (!found[side]) {
+          found[side] = { men: [], kings: [] };
+        }
+        mode = 'man';
+        got = 0;
+        continue;
+      }
+      if (!side) {
+        continue;
+      }
+      const next = words[i + 1] || '';
+      if (/^\d+$/.test(w) && (KING_WORDS.test(next) || MAN_WORDS.test(next))) {
+        continue; // a count ("5 schijven"), not a square
+      }
+      if (KING_WORDS.test(w)) {
+        mode = 'king';
+        continue;
+      }
+      if (MAN_WORDS.test(w)) {
+        mode = 'man';
+        continue;
+      }
+      const range = /^(\d{1,2})\/(\d{1,2})$/.exec(w);
+      if (range) {
+        for (let n = Number(range[1]); n <= Number(range[2]); n++) {
+          add(n);
+        }
+        continue;
+      }
+      const kingSq = /^d(\d{1,2})$/.exec(w);
+      if (kingSq) {
+        mode = 'king';
+        add(Number(kingSq[1]));
+        mode = 'man';
+        continue;
+      }
+      if (/^\d{1,2}$/.test(w)) {
+        add(Number(w));
+        continue;
+      }
+      if (FILLER.test(w) || /^[:;,.()]$/.test(w)) {
+        if (w === '.' && got > 0) {
+          found[side].done = true;
+          side = null; // sentence over
+        }
+        continue;
+      }
+      if (got > 0) {
+        found[side].done = true;
+        side = null; // an ordinary word: the list is over
+      }
+    }
+    if (!found.w || !found.b) {
+      return null;
+    }
+    const total = ['w', 'b'].reduce((a, c) => a + found[c].men.length + found[c].kings.length, 0);
+    if (total === 0) {
+      return null;
+    }
+    const lower = String(text).toLowerCase();
+    let turn = 'w';
+    if (/zwart\s+(is\s+)?aan\s+(zet|slag)|(les\s+)?noirs?\s+(jouent|au\s+trait)|black\s+to\s+(move|play)/.test(lower)) {
+      turn = 'b';
+    }
+    return { white: found.w, black: found.b, turn };
+  }
+
+  function positionFromText(text) {
+    const p = parsePositionText(text);
+    if (!p) {
+      return null;
+    }
+    const pos = emptyPosition();
+    pos.turn = p.turn;
+    for (const [color, part] of [['w', p.white], ['b', p.black]]) {
+      for (const s of part.men) {
+        pos.pieces[s] = color;
+      }
+      for (const s of part.kings) {
+        pos.pieces[s] = color.toUpperCase();
+      }
+    }
+    return pos;
+  }
+
   // Cut free text (OCR of a page) into candidate solutions by their format only:
   // a run of move-like words, ended by "+" or "=" unless lettered variations
   // ("A(f4) ...") follow. Which board a candidate belongs to is decided later
@@ -742,6 +868,7 @@
       .replace(/[авсдефгһн]/g, (ch) => CYR_LOWER[ch])
       .replace(/[АВСД]/g, (ch) => CYR_UPPER[ch])
       .replace(/[–—]/g, '-')
+      .replace(/×/g, 'x')
       .replace(/\S*:\/\/\S*/g, ' \u0000 ') // links break a run
       .split(/\s+/)
       .filter(Boolean);
@@ -772,7 +899,40 @@
       }
     }
     flush();
-    return out;
+    return out.concat(chainGameRecord(out));
+  }
+
+  // A game record broken by comments ("23. 39-34 9-14 sans crainte de: (...)
+  // 24. 33-29 12-17"): pieces whose move numbers continue are joined into one
+  // more candidate. Pieces without a leading move number (variations) are left out.
+  function chainGameRecord(segs) {
+    const numbered = segs.map((seg) => {
+      const nums = (seg.match(/(^|\s)(\d+)\.+(?=\s|$)/g) || []).map((x) => parseInt(x, 10));
+      const leads = /^\d+\.+(\s|$)/.test(seg);
+      return { seg, first: nums[0], last: nums[nums.length - 1], leads };
+    });
+    const chains = [];
+    let cur = null;
+    for (const p of numbered) {
+      const solved = /[+=][,.)]*$/.test(p.seg); // a finished problem solution, not a game piece
+      if (!p.leads || solved) {
+        continue;
+      }
+      const continues = cur && p.first >= cur.last && p.first <= cur.last + 1;
+      if (continues) {
+        cur.parts.push(p.seg);
+        cur.last = p.last;
+        continue;
+      }
+      if (cur && cur.parts.length > 1) {
+        chains.push(cur.parts.join(' '));
+      }
+      cur = { parts: [p.seg], last: p.last };
+    }
+    if (cur && cur.parts.length > 1) {
+      chains.push(cur.parts.join(' '));
+    }
+    return chains;
   }
 
   // Split a page of solutions "001. ... 002. ..." into { 1: '...', 2: '...' }.
@@ -868,7 +1028,7 @@
     generateMoves, applyMove, notation, findMove, playMoves,
     normalizeMoveText, parseMoveText, extractMoves,
     toFEN, fromFEN, samePosition, toPDN,
-    isProblemNotation, parseProblem, playProblem, splitSolutions, findSolutions, movetext,
+    isProblemNotation, parseProblem, playProblem, splitSolutions, findSolutions, positionFromText, movetext,
   };
   }
 

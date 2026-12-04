@@ -228,8 +228,8 @@
   </div>
 </main>
 
-<script src="rules.js?v=13"></script>
-<script src="vision.js?v=13"></script>
+<script src="rules.js?v=16"></script>
+<script src="vision.js?v=16"></script>
 <script>
 (function () {
   'use strict';
@@ -1070,10 +1070,52 @@
     const missing = state.games.map((g, i) => i).filter((i) => !usedG.has(i)).map((i) => i + 1);
     // One board and nothing fits: show the longest text anyway, so the red
     // moves tell what to fix (the file only takes moves that play).
-    if (state.games.length === 1 && usedG.size === 0 && segs.length > 0) {
-      state.games[0].movesText = segs.slice().sort((a, b) => b.length - a.length)[0];
+    // Only a real record (2+ moves), not a move quoted in prose ("speelde 11-16").
+    const moveCount = (seg) => (seg.match(/[a-h][1-8?]|\d{1,2}[-x]\d{1,2}/g) || []).length;
+    const records = segs.filter((seg) => moveCount(seg) >= 2);
+    if (state.games.length === 1 && usedG.size === 0 && records.length > 0) {
+      state.games[0].movesText = records.slice().sort((a, b) => b.length - a.length)[0];
     }
-    return { filled: usedG.size, missing, ambiguous: [...new Set(ambiguous)], found: segs.length };
+    return { filled: usedG.size, missing, ambiguous: [...new Set(ambiguous)], found: Math.max(records.length, usedG.size) };
+  }
+
+  // Position written under the diagram ("Zwart: ... Wit: ..."): it is exact, so
+  // it goes on the board, and the recognized board serves as the check.
+  function applyTextPosition(text) {
+    const tpos = window.Rules.intl.positionFromText(text);
+    if (!tpos) {
+      return null;
+    }
+    let targets = state.games.filter((g) => g.variant === 'intl');
+    if (targets.length === 0 && state.games.length === 1 && !state.games[0].rect) {
+      state.games[0] = Object.assign(newGame(null, 'intl'), { movesText: state.games[0].movesText, name: state.games[0].name });
+      targets = [state.games[0]];
+    }
+    if (targets.length === 0) {
+      return null;
+    }
+    const diffOf = (g) => {
+      const seen = g.scannedPos || g.pos;
+      const squares = new Set(Object.keys(seen.pieces).concat(Object.keys(tpos.pieces)));
+      return [...squares].filter((q) => seen.pieces[q] !== tpos.pieces[q]).sort((a, b) => a - b);
+    };
+    let best = targets[0];
+    for (const g of targets) {
+      if (diffOf(g).length < diffOf(best).length) {
+        best = g;
+      }
+    }
+    const diff = best.scannedPos ? diffOf(best) : null;
+    best.pos = window.Rules.intl.clonePos(tpos);
+    best.textPosition = true;
+    const which = state.games.length > 1 ? ' (позиція ' + (state.games.indexOf(best) + 1) + ')' : '';
+    let message = 'Позицію взято з тексту' + which + '.';
+    if (diff && diff.length === 0) {
+      message = 'Позиція з тексту збігається з дошкою' + which + '.';
+    } else if (diff) {
+      message += ' Дошка на скріншоті розпізнана інакше на полях: ' + diff.slice(0, 12).join(', ') + (diff.length > 12 ? '…' : '') + ' — перевірте.';
+    }
+    return { game: best, diff, message };
   }
 
   async function runOcr() {
@@ -1086,14 +1128,23 @@
     try {
       await loadTesseract();
       const worker = await window.Tesseract.createWorker('eng');
-      await worker.setParameters({ tessedit_char_whitelist: 'abcdefghABCD0123456789-:x.,!?()+=/ ' });
+      // 10x10 pages write the position in words ("Zwart: 2, 3, 6/14 ..."), so
+      // letters must stay; 8x8 records only need the board letters.
+      const has10 = state.games.some((g) => g.variant === 'intl');
+      if (!has10) {
+        await worker.setParameters({ tessedit_char_whitelist: 'abcdefghABCD0123456789-:x.,!?()+=/ ' });
+      }
       const rects = state.games.map((g) => g.rect).filter(Boolean);
       const canvas = V.maskedForOcr(state.img, rects);
       const { data } = await worker.recognize(canvas);
       await worker.terminate();
       window.lastOcrText = data.text;
-      const d = distributeText(data.text);
       const parts = [];
+      const tp = applyTextPosition(data.text);
+      if (tp) {
+        parts.push(tp.message);
+      }
+      const d = distributeText(data.text);
       if (d.found === 0) {
         parts.push('Ходів у тексті не знайдено.');
       } else if (state.games.length > 1) {

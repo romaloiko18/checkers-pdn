@@ -81,6 +81,14 @@
   .tabs .mark.err { color: var(--err); }
   .tabs button.on .mark.err { color: #ffb4ab; }
   .mv.auto { background: #f2f0ec; color: var(--muted); font-style: italic; }
+  .cell.hl-from { box-shadow: inset 0 0 0 4px #e0b84a; }
+  .cell.hl-to { box-shadow: inset 0 0 0 4px #1e6fd9; }
+  .cell.hl-cap { box-shadow: inset 0 0 0 4px #c0392b; }
+  .piece { transition: transform .25s ease; }
+  .cell.hl-to .piece { transform: scale(1.06); }
+  .mv { cursor: pointer; }
+  .mv.cur { outline: 3px solid #1e6fd9; outline-offset: 1px; }
+  #plyInfo { margin-top: 8px; font-weight: 600; }
   .legend { display: grid; gap: 6px; margin-top: 12px; padding: 10px 12px; background: #faf8f5; border: 1px solid var(--line); border-radius: 10px; font-size: 16px; }
   .legend div { display: flex; align-items: center; gap: 10px; }
   .legend .mv { font: 15px ui-monospace, monospace; flex-shrink: 0; min-width: 64px; text-align: center; }
@@ -112,6 +120,13 @@
       <div id="board"></div>
     </div>
     <div class="files" id="files"></div>
+    <div class="row" id="playRow" hidden>
+      <button id="startBtn">⏮ На початок</button>
+      <button id="prevBtn">◀ Назад</button>
+      <button id="playBtn" class="primary">▶ Грати</button>
+      <button id="nextBtn">Вперед ▶</button>
+    </div>
+    <div id="plyInfo" role="status"></div>
     <p class="note">Помилка на дошці? Клацніть поле, щоб змінити шашку: біла → біла дамка → чорна → чорна дамка → порожньо.</p>
     <div class="row">
       <span>Першими ходять:</span>
@@ -119,6 +134,7 @@
     </div>
     <div class="row">
       <button id="flipBtn" disabled>Перевернути дошку</button>
+      <button id="restoreBtn" disabled>↺ Як на скріншоті</button>
       <button id="initBtn">Початкова розстановка</button>
       <button id="clearBtn">Очистити дошку</button>
     </div>
@@ -194,8 +210,8 @@
   </div>
 </main>
 
-<script src="rules.js?v=6"></script>
-<script src="vision.js?v=6"></script>
+<script src="rules.js?v=7"></script>
+<script src="vision.js?v=7"></script>
 <script>
 (function () {
   'use strict';
@@ -214,6 +230,7 @@
       pos: rect ? R.emptyPosition() : R.initialPosition(),
       movesText: '',
       name: '',
+      scannedPos: null, // position as recognized from the screenshot
       check: null, // last validation result
     };
   }
@@ -223,6 +240,8 @@
     games: [newGame(null)],
     cur: 0,
     set: [],
+    ply: 0, // playback: how many moves of the solution are shown on the board
+    timer: null,
   };
 
   function G() {
@@ -254,10 +273,13 @@
   }
 
   function selectGame(i) {
+    stopPlay();
+    state.ply = 0;
     state.cur = i;
     $('movesText').value = G().movesText;
     $('eventName').value = G().name;
     $('flipBtn').disabled = !G().cells;
+    $('restoreBtn').disabled = !G().scannedPos;
     drawView();
     renderBoard();
   }
@@ -278,9 +300,31 @@
     }
   }
 
+  // Positions after each move of the main line, for playback.
+  function computeFrames(g) {
+    const check = validateGame(g);
+    let pos = R.clonePos(g.pos);
+    const frames = [{ pos, move: null }];
+    for (const raw of check.pdnMoves) {
+      const n = typeof raw === 'string' ? raw : raw.n;
+      const found = R.findMove(pos, n);
+      if (!found.move) {
+        break;
+      }
+      pos = R.applyMove(pos, found.move);
+      frames.push({ pos, move: found.move, label: n + (raw.ann || '') });
+    }
+    return frames;
+  }
+
   function renderBoard() {
+    const g = G();
+    const frames = computeFrames(g);
+    state.ply = Math.max(0, Math.min(state.ply, frames.length - 1));
+    const frame = frames[state.ply];
+    const pos = frame.pos;
+    const mv = frame.move;
     const b = $('board');
-    const pos = G().pos;
     b.innerHTML = '';
     for (let r = 7; r >= 0; r--) {
       for (let f = 0; f < 8; f++) {
@@ -290,6 +334,15 @@
         if (dark) {
           const s = R.sq(f, r);
           cell.dataset.sq = s;
+          if (mv && mv.path[0] === s) {
+            cell.classList.add('hl-from');
+          }
+          if (mv && mv.path[mv.path.length - 1] === s) {
+            cell.classList.add('hl-to');
+          }
+          if (mv && mv.captured.includes(s)) {
+            cell.classList.add('hl-cap');
+          }
           const p = pos.pieces[s];
           if (p) {
             const pc = document.createElement('div');
@@ -302,14 +355,100 @@
       }
     }
     document.querySelectorAll('#turnSeg button').forEach((btn) => {
-      btn.classList.toggle('on', btn.dataset.t === pos.turn);
+      btn.classList.toggle('on', btn.dataset.t === g.pos.turn);
     });
     showMoves();
+    renderPlayback(frames);
     renderTabs();
     updateDownloadLabel();
   }
 
+  function renderPlayback(frames) {
+    const total = frames.length - 1;
+    $('playRow').hidden = total === 0;
+    $('startBtn').disabled = state.ply === 0;
+    $('prevBtn').disabled = state.ply === 0;
+    $('nextBtn').disabled = state.ply >= total;
+    $('playBtn').disabled = total === 0;
+    $('playBtn').textContent = state.timer ? '⏸ Пауза' : '▶ Грати';
+    const info = $('plyInfo');
+    if (total === 0) {
+      info.textContent = '';
+    } else if (state.ply === 0) {
+      info.textContent = 'Початкова позиція задачі. Ходів у розв\'язку: ' + total + '.';
+    } else {
+      info.textContent = 'Хід ' + state.ply + ' з ' + total + ': ' + frames[state.ply].label;
+    }
+    document.querySelectorAll('#moves .mv').forEach((el) => {
+      el.classList.toggle('cur', Number(el.dataset.i) === state.ply - 1);
+    });
+  }
+
+  function goTo(ply) {
+    state.ply = ply;
+    renderBoard();
+  }
+
+  function stopPlay() {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+  }
+
+  $('startBtn').addEventListener('click', () => {
+    stopPlay();
+    goTo(0);
+  });
+  $('prevBtn').addEventListener('click', () => {
+    stopPlay();
+    goTo(state.ply - 1);
+  });
+  $('nextBtn').addEventListener('click', () => {
+    stopPlay();
+    goTo(state.ply + 1);
+  });
+  $('playBtn').addEventListener('click', () => {
+    if (state.timer) {
+      stopPlay();
+      renderBoard();
+      return;
+    }
+    const total = computeFrames(G()).length - 1;
+    if (state.ply >= total) {
+      state.ply = 0;
+    }
+    state.timer = setInterval(() => {
+      const last = computeFrames(G()).length - 1;
+      if (state.ply >= last) {
+        stopPlay();
+        renderBoard();
+        return;
+      }
+      goTo(state.ply + 1);
+    }, 1100);
+    goTo(state.ply);
+  });
+  $('moves').addEventListener('click', (e) => {
+    const chip = e.target.closest('.mv');
+    if (chip && chip.dataset.i !== undefined) {
+      stopPlay();
+      goTo(Number(chip.dataset.i) + 1);
+    }
+  });
+
+  // Any edit of the position or moves returns the board to the start of the solution.
+  function editStart() {
+    stopPlay();
+    state.ply = 0;
+  }
+
   function cyclePiece(s, dir) {
+    if (state.ply > 0) {
+      stopPlay();
+      $('plyInfo').textContent = 'Зараз показано хід розв\'язку. Щоб змінити позицію, натисніть «На початок».';
+      return;
+    }
     const pieces = G().pos.pieces;
     const cur = pieces[s] || '';
     const i = CYCLE.indexOf(cur);
@@ -338,23 +477,38 @@
   $('turnSeg').addEventListener('click', (e) => {
     const t = e.target.dataset.t;
     if (t) {
+      editStart();
       G().pos.turn = t;
       renderBoard();
     }
   });
+  $('restoreBtn').addEventListener('click', () => {
+    const g = G();
+    if (!g.scannedPos) {
+      return;
+    }
+    editStart();
+    const turn = g.pos.turn;
+    g.pos = R.clonePos(g.scannedPos);
+    g.pos.turn = turn;
+    renderBoard();
+  });
   $('initBtn').addEventListener('click', () => {
+    editStart();
     const turn = G().pos.turn;
     G().pos = R.initialPosition();
     G().pos.turn = turn;
     renderBoard();
   });
   $('clearBtn').addEventListener('click', () => {
+    editStart();
     const turn = G().pos.turn;
     G().pos = R.emptyPosition();
     G().pos.turn = turn;
     renderBoard();
   });
   $('flipBtn').addEventListener('click', () => {
+    editStart();
     G().orientation = 1 - G().orientation;
     positionFromCells(G());
     renderBoard();
@@ -446,7 +600,11 @@
       m.className = 'mv ' + c.cls;
       m.textContent = c.text;
       if (c.cls === 'auto') {
-        m.title = 'Вимушений хід: у книзі пропущений, додано автоматично';
+        m.title = 'Вимушений хід: у книзі пропущений, додано автоматично. ';
+      }
+      if (c.cls === 'ok' || c.cls === 'auto') {
+        m.dataset.i = i;
+        m.title += 'Клацніть, щоб показати цей хід на дошці';
       }
       box.appendChild(m);
       if (turn === 'b') {
@@ -500,8 +658,8 @@
 
   $('movesText').addEventListener('input', () => {
     G().movesText = $('movesText').value;
-    showMoves();
-    renderTabs();
+    editStart();
+    renderBoard();
   });
 
   // In an ordinary game record, if the first move starts from a black piece, black moves first.
@@ -640,6 +798,7 @@
         g.pos.pieces[s] = cl.label;
       }
     }
+    g.scannedPos = R.clonePos(g.pos);
   }
 
   async function handleImage(img) {

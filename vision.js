@@ -293,7 +293,20 @@
     }
     const mm = mid.reduce((a, b) => a + b, 0) / mid.length;
     const blockStd = Math.sqrt(mid.reduce((a, b) => a + (b - mm) * (b - mm), 0) / mid.length);
-    return { center, ring, inner, corner, thumb, blockStd };
+    // Piece height: rows (of 16) in the middle column band that differ clearly
+    // from the empty square. Kings drawn as two stacked pieces are taller.
+    let first = -1;
+    let last = -1;
+    for (let k = 0; k < 16; k++) {
+      const p = patch(0.3, k / 16, 0.7, (k + 1) / 16);
+      if (Math.abs(p.lum - corner.lum) > 50) {
+        if (first < 0) {
+          first = k;
+        }
+        last = k;
+      }
+    }
+    return { center, ring, inner, corner, thumb, blockStd, top: first, bottom: last };
   }
 
   function colorDist(a, b) {
@@ -419,6 +432,11 @@
       cl.label = cl.features.ring.lum > split ? 'w' : 'b';
     }
 
+    // Kings drawn as stacked pieces: clearly taller than a typical piece.
+    // The extra disc sticks out both above and below the outline of a man.
+    const men = cells.filter((cl) => cl.label === 'w' || cl.label === 'b');
+    const medTop = median(men.map((cl) => cl.features.top));
+    const medBottom = median(men.map((cl) => cl.features.bottom));
     // Kings: noticeably more internal detail than the men of the same color.
     for (const color of ['w', 'b']) {
       const group = cells.filter((cl) => cl.label === color);
@@ -431,7 +449,10 @@
       for (const cl of group) {
         const s = cl.features.inner.std;
         const stands = s > Math.max(18, base * 1.8);
-        if (stands) {
+        const higher = cl.features.top <= medTop - 1;
+        const lower = cl.features.bottom >= medBottom + 2;
+        const tall = men.length >= 3 && higher && lower;
+        if (stands || tall) {
           cl.label = color.toUpperCase();
         }
       }

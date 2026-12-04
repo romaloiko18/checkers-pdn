@@ -13,5 +13,10 @@
       "W:Wc1,g1,b2,d2,h2,c3,d4,g5,f6,h6:Ba3,b4,h4,a5,c5,e5,b6,g7,f8,h8"
     ],
     "note": "book page with 4 diagrams; positions confirmed by playing the author's solutions fully"
+  },
+  {
+    "file": "kings-stacked/01.png",
+    "fen": "W:WKa5,c5,c3,g3,a1,c1,e1:BKd8,e7,g7,e5,g5,f4,a3,h2",
+    "note": "Narizky 13: kings drawn as two stacked pieces (d8 black, a5 white), coloured hatching"
   }
 ]

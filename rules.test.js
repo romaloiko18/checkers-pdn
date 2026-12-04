@@ -165,4 +165,57 @@ test('OCR misreads in book notation are recovered', () => {
   assert.strictEqual(r4.moves.length, BOOK[3][2]);
 });
 
+// ---------- international 10x10 ----------
+const I = R.intl;
+const inot = (pos) => I.generateMoves(pos).map(I.notation).sort();
+
+test('10x10: numbering 1 = b10, 46 = a1, 50 = i1', () => {
+  assert.deepStrictEqual(I.parseSq('1'), [1, 9]);
+  assert.deepStrictEqual(I.parseSq('46'), [0, 0]);
+  assert.deepStrictEqual(I.parseSq('50'), [8, 0]);
+  assert.strictEqual(I.sq(0, 0), '46');
+});
+
+test('10x10: initial position 20 + 20, 9 white moves', () => {
+  const pos = I.initialPosition();
+  assert.strictEqual(Object.keys(pos.pieces).length, 40);
+  assert.strictEqual(pos.pieces['31'], 'w');
+  assert.strictEqual(pos.pieces['20'], 'b');
+  assert.strictEqual(I.generateMoves(pos).length, 9);
+});
+
+test('10x10: majority capture is mandatory', () => {
+  // 32 can take 27 (one piece) or 28 then 18 (two pieces): only the longer one.
+  const pos = I.fromFEN('W:W32,37:B27,28,18,8');
+  const n = inot(pos);
+  assert.ok(n.every((m) => m.startsWith('32x') || m.startsWith('37x')));
+  const moves = I.generateMoves(pos);
+  const most = Math.max(...moves.map((m) => m.captured.length));
+  assert.ok(moves.every((m) => m.captured.length === most));
+});
+
+test('10x10: man passing the last rank mid-capture does not promote', () => {
+  const pos = I.fromFEN('W:W13:B8,7'); // 13x2x12: touches rank 10 at 2
+  const moves = I.generateMoves(pos);
+  const m = moves.find((x) => x.captured.length === 2);
+  assert.ok(m, inot(pos).join(' '));
+  const after = I.applyMove(pos, m);
+  assert.strictEqual(after.pieces[m.path[m.path.length - 1]], 'w');
+});
+
+test('10x10: ending on the last rank promotes', () => {
+  const after = I.applyMove(I.fromFEN('W:W7:B1'), I.findMove(I.fromFEN('W:W7:B1'), '7-2').move);
+  assert.strictEqual(after.pieces['2'], 'W');
+});
+
+test('10x10: game record and PDN', () => {
+  const moves = I.extractMoves('1. 32-28 19-23 2. 28x19 14x23');
+  assert.deepStrictEqual(moves, ['32-28', '19-23', '28x19', '14x23']);
+  const { results } = I.playMoves(I.initialPosition(), moves);
+  assert.ok(results.every((r) => r.status === 'ok'), JSON.stringify(results));
+  const pdn = I.toPDN({ start: I.fromFEN('W:W32:B19'), moves: ['32-28'] });
+  assert.ok(pdn.includes('[GameType "20"]'));
+  assert.ok(pdn.includes('[FEN "W:W32:B19"]'));
+});
+
 console.log('\n' + passed + ' passed');

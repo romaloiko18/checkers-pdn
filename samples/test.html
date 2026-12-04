@@ -11,8 +11,8 @@
 <body>
 <h1>Board recognition tests</h1>
 <div id="out"></div>
-<script src="../rules.js?v=6"></script>
-<script src="../vision.js?v=6"></script>
+<script src="../rules.js?v=10"></script>
+<script src="../vision.js?v=10"></script>
 <script>
 (async function () {
   'use strict';
@@ -35,11 +35,12 @@
 
   function positionOf(img, r) {
     const res = Vision.classify(img, r, null);
-    const o = Vision.guessOrientation(res.cells, r.playingParity);
+    const o = Vision.guessOrientation(res.cells, r.playingParity, r.n);
     const pos = Rules.emptyPosition();
+    pos.n = r.n;
     for (const cl of res.cells) {
       if (cl.label) {
-        pos.pieces[Vision.cellToSquare(cl.col, cl.row, r.playingParity, o)] = cl.label;
+        pos.pieces[Vision.cellToSquare(cl.col, cl.row, r.playingParity, o, r.n)] = cl.label;
       }
     }
     return pos;
@@ -54,13 +55,15 @@
     x.fillRect(0, 0, c.width, c.height);
     const bx = 40;
     const by = 40;
-    const cs = 60;
-    const pos = Rules.fromFEN(fen);
-    for (let row = 0; row < 8; row++) {
-      for (let col = 0; col < 8; col++) {
+    const E = opts.n === 10 ? Rules.intl : Rules;
+    const n = E.size;
+    const cs = opts.n === 10 ? 50 : 60;
+    const pos = E.fromFEN(fen);
+    for (let row = 0; row < n; row++) {
+      for (let col = 0; col < n; col++) {
         x.fillStyle = (row + col) % 2 ? opts.dark : opts.light;
         x.fillRect(bx + col * cs, by + row * cs, cs, cs);
-        const p = pos.pieces['abcdefgh'[col] + (8 - row)];
+        const p = (row + col) % 2 ? pos.pieces[E.sq(col, n - 1 - row)] : null;
         if (!p) {
           continue;
         }
@@ -73,7 +76,7 @@
         x.stroke();
         if (p === 'W' || p === 'B') {
           x.fillStyle = p === 'W' ? '#c00' : '#fc0';
-          x.font = 'bold 30px sans-serif';
+          x.font = 'bold ' + Math.round(cs / 2) + 'px sans-serif';
           x.textAlign = 'center';
           x.textBaseline = 'middle';
           x.fillText('K', bx + col * cs + cs / 2, by + row * cs + cs / 2);
@@ -98,10 +101,15 @@
     ['synthetic: kings, brown', 'B:Wc3,e3,a1,Kh6:Bf6,b6,Kd8,a7', BROWN],
     ['synthetic: few pieces with kings, grey', 'W:Wc3,Ke5:Bb6,Kg3,h8', GREY],
     ['synthetic: three men', 'W:Wc3,e3:Bf6', GREEN],
+    ['synthetic 10x10: initial, brown', Rules.intl.toFEN(Rules.intl.initialPosition()), Object.assign({ n: 10 }, BROWN)],
+    ['synthetic 10x10: kings, green', 'W:W28,33,K46,50:B5,19,K23', Object.assign({ n: 10 }, GREEN)],
+    ['synthetic 10x10: few men, grey', 'W:W32,37:B18,19', Object.assign({ n: 10 }, GREY)],
   ];
   for (const [name, fen, opts] of cases) {
+    const E = opts.n === 10 ? Rules.intl : Rules;
     const got = recognize(await load(synthetic(fen, opts)));
-    report(name, Rules.toFEN(got).slice(2) === Rules.toFEN(Rules.fromFEN(fen)).slice(2), Rules.toFEN(got));
+    const sizeOk = (got.n || 8) === E.size;
+    report(name, sizeOk && E.toFEN(got).slice(2) === E.toFEN(E.fromFEN(fen)).slice(2), (got.n || 8) + ' ' + E.toFEN(got));
   }
 
   const samples = await (await fetch('expected.json', { cache: 'no-store' })).json();

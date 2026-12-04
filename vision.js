@@ -72,14 +72,15 @@
   // Score a candidate board square. Non-playing squares are always empty and
   // uniform; corners of playing squares are never covered by round pieces.
   // Option A: parity 0 cells are non-playing; option B: parity 1.
-  function scoreBoard(I, x, y, s) {
-    const c = s / 8;
+  function scoreBoard(I, x, y, s, n) {
+    n = n || 8;
+    const c = s / n;
     // sums: [center0, center1, corner0, corner1] and squares
     let c0 = 0, c1 = 0, k0 = 0, k1 = 0;
     let c0q = 0, c1q = 0, k0q = 0, k1q = 0;
-    for (let row = 0; row < 8; row++) {
+    for (let row = 0; row < n; row++) {
       const cy = y + row * c;
-      for (let col = 0; col < 8; col++) {
+      for (let col = 0; col < n; col++) {
         const cx = x + col * c;
         const center = rectMean(I, cx + c * 0.3, cy + c * 0.3, cx + c * 0.7, cy + c * 0.7);
         const corner = (rectMean(I, cx + c * 0.06, cy + c * 0.06, cx + c * 0.2, cy + c * 0.2) +
@@ -91,11 +92,11 @@
         }
       }
     }
-    const n = 32;
-    const sd = (sum, sq) => Math.sqrt(Math.max(0, sq / n - (sum / n) * (sum / n)));
+    const m = n * n / 2;
+    const sd = (sum, sq) => Math.sqrt(Math.max(0, sq / m - (sum / m) * (sum / m)));
     // parity 0 non-playing (centers uniform), parity 1 playing (corners uniform)
-    const s1 = Math.abs(c0 / n - k1 / n) - 1.5 * (sd(c0, c0q) + sd(k1, k1q));
-    const s2 = Math.abs(c1 / n - k0 / n) - 1.5 * (sd(c1, c1q) + sd(k0, k0q));
+    const s1 = Math.abs(c0 / m - k1 / m) - 1.5 * (sd(c0, c0q) + sd(k1, k1q));
+    const s2 = Math.abs(c1 / m - k0 / m) - 1.5 * (sd(c1, c1q) + sd(k0, k0q));
     if (s1 >= s2) {
       return { score: s1, playingParity: 1 };
     }
@@ -104,14 +105,15 @@
 
   // Grid alignment: contrast across every internal cell boundary, measured in
   // thin strips next to the line (pieces never reach the cell edge).
-  function edgeScore(I, x, y, s) {
-    const c = s / 8;
+  function edgeScore(I, x, y, s, n) {
+    n = n || 8;
+    const c = s / n;
     const w = Math.max(1, c * 0.08);
     let sum = 0;
-    for (let k = 1; k < 8; k++) {
+    for (let k = 1; k < n; k++) {
       const X = x + k * c;
       const Y = y + k * c;
-      for (let r = 0; r < 8; r++) {
+      for (let r = 0; r < n; r++) {
         const a0 = y + r * c + c * 0.15;
         const a1 = y + r * c + c * 0.85;
         sum += Math.abs(rectMean(I, X - w, a0, X, a1) - rectMean(I, X, a0, X + w, a1));
@@ -120,7 +122,7 @@
         sum += Math.abs(rectMean(I, b0, Y - w, b1, Y) - rectMean(I, b0, Y, b1, Y + w));
       }
     }
-    return sum / 112;
+    return sum / (2 * n * (n - 1));
   }
 
   function overlaps(a, b) {
@@ -132,6 +134,8 @@
 
   // Find every board on the image (a book page may hold several diagrams).
   // Returns boards in reading order: rows top to bottom, left to right.
+  const GRIDS = [8, 10];
+
   function detectBoards(img) {
     const { canvas, ctx, scale } = toCanvas(img, DETECT_MAX);
     const w = canvas.width;
@@ -146,14 +150,25 @@
       const step = Math.max(2, Math.round(s / 40));
       for (let y = 0; y + s <= h; y += step) {
         for (let x = 0; x + s <= w; x += step) {
-          const r = scoreBoard(I, x, y, s);
-          if (r.score > 20) {
-            cands.push({ score: r.score, x, y, s, step });
+          for (const n of GRIDS) {
+            const r = scoreBoard(I, x, y, s, n);
+            if (r.score > 20) {
+              cands.push({ score: r.score, x, y, s, step, n });
+            }
           }
         }
       }
     }
     cands.sort((p, q) => q.score - p.score);
+    // An 8x8 window inside a 10x10 board fits its grid too: a 10x10 candidate
+    // with the same cell size over it wins unless it scores clearly worse.
+    const cell = (p) => p.s / p.n;
+    const swallowed = (p) => p.n === 8 && cands.some((q) =>
+      q.n === 10 && q.score > p.score * 0.75 && overlaps(p, q) &&
+      Math.abs(cell(q) - cell(p)) <= Math.max(2, cell(p) * 0.06));
+    const pool = cands.filter((p) => !swallowed(p));
+    cands.length = 0;
+    cands.push(...pool);
     const picked = [];
     for (const cand of cands) {
       if (picked.length > 0 && cand.score < picked[0].score * 0.45) {
@@ -188,7 +203,7 @@
               if (x < 0 || y < 0 || x + s > FI.w || y + s > FI.h) {
                 continue;
               }
-              const e = edgeScore(FI, x, y, s);
+              const e = edgeScore(FI, x, y, s, p.n);
               if (e > best.score) {
                 best = { score: e, x, y, s };
               }
@@ -198,8 +213,9 @@
       };
       search(x0, y0, s0, span, coarseStep);
       search(best.x, best.y, best.s, coarseStep, 1);
-      const fin = scoreBoard(FI, best.x, best.y, best.s);
+      const fin = scoreBoard(FI, best.x, best.y, best.s, p.n);
       return {
+        n: p.n,
         x: best.x,
         y: best.y,
         size: best.s,
@@ -209,6 +225,11 @@
       };
     });
 
+    // Text blocks can pass the coarse check; a real board keeps its grid at
+    // full resolution.
+    const real = boards.filter((b) => b.score > 10);
+    boards.length = 0;
+    boards.push(...real);
     boards.sort((a, b) => {
       const sameRow = Math.abs(a.y - b.y) < Math.min(a.size, b.size) / 2;
       if (sameRow) {
@@ -341,16 +362,28 @@
   // Map image cell (col,row; row 0 at top) to a board square for an orientation.
   // orientation: 0 = white at bottom, 1 = rotated 180; mirror if the image's
   // bottom-left cell is not a playing square.
-  function cellToSquare(col, row, playingParity, orientation) {
-    const mirrored = ((0 + 7) % 2) !== playingParity; // bottom-left (col0,row7) must be playing
+  // Board coordinates [file, rank] (0-based, a1 = [0, 0]) of an image cell.
+  function cellCoords(col, row, playingParity, orientation, n) {
+    n = n || 8;
+    const mirrored = ((0 + n - 1) % 2) !== playingParity; // bottom-left must be playing
     let f = col;
-    let r = 7 - row;
+    let r = n - 1 - row;
     if (mirrored) {
-      f = 7 - col;
+      f = n - 1 - col;
     }
     if (orientation === 1) {
-      f = 7 - f;
-      r = 7 - r;
+      f = n - 1 - f;
+      r = n - 1 - r;
+    }
+    return [f, r];
+  }
+
+  // Square name: algebraic for 8x8, international number (1-50) for 10x10.
+  function cellToSquare(col, row, playingParity, orientation, n) {
+    n = n || 8;
+    const [f, r] = cellCoords(col, row, playingParity, orientation, n);
+    if (n === 10) {
+      return String((n - 1 - r) * (n / 2) + Math.floor(f / 2) + 1);
     }
     return 'abcdefgh'[f] + (r + 1);
   }
@@ -377,12 +410,13 @@
     const { canvas, ctx } = toCanvas(img, 0);
     const W = canvas.width;
     const data = ctx.getImageData(0, 0, W, canvas.height).data;
-    const c = rect.size / 8;
+    const n = rect.n || 8;
+    const c = rect.size / n;
 
     const cells = [];
     const lightCenters = [];
-    for (let row = 0; row < 8; row++) {
-      for (let col = 0; col < 8; col++) {
+    for (let row = 0; row < n; row++) {
+      for (let col = 0; col < n; col++) {
         const x = rect.x + col * c;
         const y = rect.y + row * c;
         const playing = (row + col) % 2 === rect.playingParity;
@@ -463,18 +497,19 @@
   }
 
   // Pick orientation: white men should mostly sit on lower ranks.
-  function guessOrientation(cells, playingParity) {
+  function guessOrientation(cells, playingParity, n) {
+    n = n || 8;
     let score = 0;
     for (const cl of cells) {
       if (!cl.label) {
         continue;
       }
-      const s = cellToSquare(cl.col, cl.row, playingParity, 0);
-      const r = Number(s[1]);
+      const r = cellCoords(cl.col, cl.row, playingParity, 0, n)[1] + 1;
+      const mid = (n + 1) / 2;
       if (cl.label.toLowerCase() === 'w') {
-        score += 4.5 - r;
+        score += mid - r;
       } else {
-        score -= 4.5 - r;
+        score -= mid - r;
       }
     }
     return score >= 0 ? 0 : 1;

@@ -60,6 +60,8 @@
   .cell.l { background: var(--light); }
   .cell.d { background: var(--dark); cursor: pointer; }
   .cell.d:hover { outline: 3px solid #ffd35a; outline-offset: -3px; }
+  .sqnum { position: absolute; left: 3px; top: 1px; font-size: 11px; color: #f3e4cf; opacity: .85; z-index: 1; pointer-events: none; }
+  #board.n10 .piece { font-size: 22px; }
   .piece { position: absolute; inset: 11%; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 700; }
   .piece.w { background: radial-gradient(circle at 35% 30%, #fff, #ddd); border: 2px solid #777; color: #8a1c1c; }
   .piece.b { background: radial-gradient(circle at 35% 30%, #555, #111); border: 2px solid #000; color: #ffd35a; }
@@ -149,6 +151,10 @@
       <button id="flipBtn" disabled>Перевернути дошку</button>
     </div>
     <div class="row">
+      <span>Дошка:</span>
+      <span class="seg" id="sizeSeg"><button data-v="ru">8×8</button><button data-v="intl">10×10</button></span>
+    </div>
+    <div class="row">
       <button id="restoreBtn" disabled>↺ Як на скріншоті</button>
       <button id="initBtn">Початкова розстановка</button>
       <button id="clearBtn">Очистити дошку</button>
@@ -222,24 +228,30 @@
   </div>
 </main>
 
-<script src="rules.js?v=8"></script>
-<script src="vision.js?v=8"></script>
+<script src="rules.js?v=10"></script>
+<script src="vision.js?v=10"></script>
 <script>
 (function () {
   'use strict';
-  const R = window.Rules;
   const V = window.Vision;
+  // Rules engine of a game: Russian 8x8 or international 10x10.
+  const E = (g) => window.Rules.forVariant(g && g.variant);
+  // Engine of the game on screen.
+  const R = new Proxy({}, { get: (_, k) => E(state.games[state.cur])[k] });
   const $ = (id) => document.getElementById(id);
   const CYCLE = ['', 'w', 'W', 'b', 'B'];
   const PROFILES_KEY = 'checkers-profiles-v1';
 
-  function newGame(rect) {
+  function newGame(rect, variant) {
+    const v = rect && rect.n === 10 ? 'intl' : (variant || 'ru');
+    const eng = window.Rules.forVariant(v);
     return {
+      variant: v,
       rect: rect || null,
       cells: null,
       signature: null,
       orientation: 0,
-      pos: rect ? R.emptyPosition() : R.initialPosition(),
+      pos: rect ? eng.emptyPosition() : eng.initialPosition(),
       movesText: '',
       name: '',
       scannedPos: null, // position as recognized from the screenshot
@@ -299,6 +311,13 @@
   // ---------- board editor ----------
   function renderLabels() {
     $('ranks').innerHTML = '';
+    // 10x10 diagrams use square numbers drawn on the board instead of a-j / 1-10.
+    const numeric = R.size === 10;
+    $('ranks').hidden = numeric;
+    $('files').hidden = numeric;
+    if (numeric) {
+      return;
+    }
     for (let r = 8; r >= 1; r--) {
       const d = document.createElement('div');
       d.textContent = r;
@@ -338,8 +357,15 @@
     const mv = frame.move;
     const b = $('board');
     b.innerHTML = '';
-    for (let r = 7; r >= 0; r--) {
-      for (let f = 0; f < 8; f++) {
+    const n = R.size;
+    b.style.gridTemplateColumns = 'repeat(' + n + ', 1fr)';
+    b.classList.toggle('n10', n === 10);
+    renderLabels();
+    document.querySelectorAll('#sizeSeg button').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.v === g.variant);
+    });
+    for (let r = n - 1; r >= 0; r--) {
+      for (let f = 0; f < n; f++) {
         const cell = document.createElement('div');
         const dark = R.isDark(f, r);
         cell.className = 'cell ' + (dark ? 'd' : 'l');
@@ -354,6 +380,12 @@
           }
           if (mv && mv.captured.includes(s)) {
             cell.classList.add('hl-cap');
+          }
+          if (n === 10) {
+            const num = document.createElement('span');
+            num.className = 'sqnum';
+            num.textContent = s;
+            cell.appendChild(num);
           }
           const p = pos.pieces[s];
           if (p) {
@@ -519,6 +551,23 @@
     G().pos.turn = turn;
     renderBoard();
   });
+  document.querySelectorAll('#sizeSeg button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const g = G();
+      if (g.variant === btn.dataset.v) {
+        return;
+      }
+      editStart();
+      const fresh = newGame(null, btn.dataset.v);
+      fresh.movesText = g.movesText;
+      fresh.name = g.name;
+      fresh.pos.turn = g.pos.turn;
+      state.games[state.cur] = fresh;
+      $('flipBtn').disabled = true;
+      $('restoreBtn').disabled = true;
+      renderBoard();
+    });
+  });
   $('flipBtn').addEventListener('click', () => {
     editStart();
     G().orientation = 1 - G().orientation;
@@ -535,6 +584,7 @@
       g.check = res;
       return res;
     }
+    const R = E(g);
     if (R.isProblemNotation(text)) {
       const p = R.playProblem(g.pos, text);
       res.count = p.moves.length;
@@ -676,14 +726,16 @@
 
   // In an ordinary game record, if the first move starts from a black piece, black moves first.
   function autoTurnFromMoves(g) {
+    const R = E(g);
     if (R.isProblemNotation(g.movesText)) {
       return;
     }
     const t = R.extractMoves(g.movesText)[0];
-    if (!t) {
+    const parsed = t && R.parseMoveText(t);
+    if (!parsed) {
       return;
     }
-    const p = g.pos.pieces[t.slice(0, 2)];
+    const p = g.pos.pieces[parsed.squares[0]];
     if (p) {
       g.pos.turn = p.toLowerCase();
     }
@@ -796,17 +848,17 @@
     }
     g.cells = result.cells;
     g.signature = result.signature;
-    g.orientation = V.guessOrientation(g.cells, g.rect.playingParity);
+    g.orientation = V.guessOrientation(g.cells, g.rect.playingParity, g.rect.n);
     positionFromCells(g);
   }
 
   function positionFromCells(g) {
     const turn = g.pos.turn;
-    g.pos = R.emptyPosition();
+    g.pos = E(g).emptyPosition();
     g.pos.turn = turn;
     for (const cl of g.cells) {
       if (cl.label) {
-        const s = V.cellToSquare(cl.col, cl.row, g.rect.playingParity, g.orientation);
+        const s = V.cellToSquare(cl.col, cl.row, g.rect.playingParity, g.orientation, g.rect.n);
         g.pos.pieces[s] = cl.label;
       }
     }
@@ -945,7 +997,7 @@
 
   // Put OCR text into games: "001. ..." goes to position 1, and so on.
   function distributeText(text) {
-    const numbered = R.splitSolutions(text);
+    const numbered = window.Rules.splitSolutions(text);
     const keys = Object.keys(numbered).map(Number).sort((a, b) => a - b);
     let filled = 0;
     if (keys.length > 0) {
@@ -963,6 +1015,7 @@
       return filled;
     }
     const g = state.games[0];
+    const R = E(g);
     if (R.isProblemNotation(text)) {
       g.movesText = text.replace(/\s+/g, ' ').trim();
       return 1;
@@ -1028,7 +1081,7 @@
       }
       p = p || { signature: g.signature, examples: [] };
       for (const cl of g.cells) {
-        const s = V.cellToSquare(cl.col, cl.row, g.rect.playingParity, g.orientation);
+        const s = V.cellToSquare(cl.col, cl.row, g.rect.playingParity, g.orientation, g.rect.n);
         p.examples.push({ thumb: cl.features.thumb.map((v) => Math.round(v * 100) / 100), label: g.pos.pieces[s] || '' });
       }
       p.signature = g.signature;
@@ -1072,7 +1125,7 @@
 
   function gamePdn(g, i) {
     const check = validateGame(g);
-    return R.toPDN({
+    return E(g).toPDN({
       start: g.pos,
       moves: check.pdnMoves,
       result: check.result,

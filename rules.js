@@ -1,29 +1,60 @@
-// Russian draughts (8x8) rules engine + FEN/PDN helpers.
+// Draughts rules engines + FEN/PDN helpers:
+// Russian 8x8 (algebraic squares, window.Rules) and international 10x10
+// (numeric squares 1-50, window.Rules.intl).
 // Works in the browser (window.Rules) and in Node (module.exports).
 (function (root) {
   'use strict';
 
-  const FILES = 'abcdefgh';
+  const VARIANTS = {
+    ru: { id: 'ru', size: 8, rows: 3, numeric: false, maxCapture: false, promoteMidCapture: true, gameType: '25' },
+    intl: { id: 'intl', size: 10, rows: 4, numeric: true, maxCapture: true, promoteMidCapture: false, gameType: '20' },
+  };
+
+  function makeEngine(V) {
+  const N = V.size;
+  const FILES = 'abcdefghij'.slice(0, N);
   const DIRS = [[1, 1], [-1, 1], [1, -1], [-1, -1]];
 
+  // Numeric squares (10x10): 1 is the leftmost dark square of the top rank
+  // (black's side), counting left to right, top to bottom; a1 = 46.
   function sq(f, r) {
+    if (V.numeric) {
+      const t = N - 1 - r;
+      return String(t * (N / 2) + Math.floor(f / 2) + 1);
+    }
     return FILES[f] + (r + 1);
   }
 
   function parseSq(s) {
-    if (typeof s !== 'string' || s.length !== 2) {
+    if (typeof s !== 'string') {
+      return null;
+    }
+    if (V.numeric) {
+      if (!/^\d{1,2}$/.test(s)) {
+        return null;
+      }
+      const n = Number(s);
+      if (n < 1 || n > N * N / 2) {
+        return null;
+      }
+      const t = Math.floor((n - 1) / (N / 2));
+      const k = (n - 1) % (N / 2);
+      const f = t % 2 === 0 ? 2 * k + 1 : 2 * k;
+      return [f, N - 1 - t];
+    }
+    if (s.length !== 2) {
       return null;
     }
     const f = FILES.indexOf(s[0]);
     const r = Number(s[1]) - 1;
-    if (f < 0 || !(r >= 0 && r <= 7)) {
+    if (f < 0 || !(r >= 0 && r < N)) {
       return null;
     }
     return [f, r];
   }
 
   function onBoard(f, r) {
-    return f >= 0 && f < 8 && r >= 0 && r < 8;
+    return f >= 0 && f < N && r >= 0 && r < N;
   }
 
   // Playing (dark) squares: a1 is dark.
@@ -32,8 +63,8 @@
   }
 
   const DARK = [];
-  for (let r = 0; r < 8; r++) {
-    for (let f = 0; f < 8; f++) {
+  for (let r = 0; r < N; r++) {
+    for (let f = 0; f < N; f++) {
       if (isDark(f, r)) {
         DARK.push(sq(f, r));
       }
@@ -55,10 +86,10 @@
   function initialPosition() {
     const pieces = {};
     for (const s of DARK) {
-      const r = Number(s[1]) - 1;
-      if (r <= 2) {
+      const r = parseSq(s)[1];
+      if (r < V.rows) {
         pieces[s] = 'w';
-      } else if (r >= 5) {
+      } else if (r >= N - V.rows) {
         pieces[s] = 'b';
       }
     }
@@ -74,7 +105,7 @@
   }
 
   function promoRank(color) {
-    return color === 'w' ? 7 : 0;
+    return color === 'w' ? N - 1 : 0;
   }
 
   // Recursive capture search. `board` has the moving piece removed from its
@@ -110,11 +141,15 @@
         if (lands.length === 0) {
           continue;
         }
-        // Must land on a square that continues the capture, if any does.
-        const withCont = lands.filter((land) =>
-          canContinue(board, land, color, true, captured.concat([target]))
-        );
-        const chosen = withCont.length > 0 ? withCont : lands;
+        // Russian: must land on a square that continues the capture, if any
+        // does. International: the majority rule filters the chains instead.
+        let chosen = lands;
+        if (!V.maxCapture) {
+          const withCont = lands.filter((land) =>
+            canContinue(board, land, color, true, captured.concat([target]))
+          );
+          chosen = withCont.length > 0 ? withCont : lands;
+        }
         for (const land of chosen) {
           options.push({ land, target, nowKing: true });
         }
@@ -133,7 +168,8 @@
         if (!targetIsEnemy || board[land]) {
           continue;
         }
-        options.push({ land, target, nowKing: lr === promoRank(color) });
+        const promotes = V.promoteMidCapture && lr === promoRank(color);
+        options.push({ land, target, nowKing: promotes });
       }
     }
 
@@ -192,6 +228,10 @@
       }
     }
     if (captures.length > 0) {
+      if (V.maxCapture) {
+        const most = Math.max(...captures.map((m) => m.captured.length));
+        return dedupe(captures.filter((m) => m.captured.length === most));
+      }
       return dedupe(captures);
     }
     return simple;
@@ -211,6 +251,9 @@
 
   function notation(move) {
     if (move.captured.length > 0) {
+      if (V.numeric) {
+        return move.path[0] + 'x' + move.path[move.path.length - 1];
+      }
       return move.path.join(':');
     }
     return move.path[0] + '-' + move.path[1];
@@ -226,7 +269,8 @@
       delete next.pieces[c];
     }
     const color = colorOf(piece);
-    const promoted = move.path.slice(1).some((s) => Number(s[1]) - 1 === promoRank(color));
+    const landed = V.promoteMidCapture ? move.path.slice(1) : [to];
+    const promoted = landed.some((s) => parseSq(s)[1] === promoRank(color));
     if (promoted) {
       piece = piece.toUpperCase();
     }
@@ -245,6 +289,14 @@
   }
 
   function parseMoveText(text) {
+    if (V.numeric) {
+      const t = String(text).toLowerCase().replace(/[x×:]/g, 'x').replace(/[–—]/g, '-').replace(/\s+/g, '');
+      const squares = t.split(/[-x]/).filter(Boolean);
+      if (squares.length < 2 || squares.some((q) => !parseSq(q))) {
+        return null;
+      }
+      return { squares, isCapture: t.includes('x') };
+    }
     const t = normalizeMoveText(text);
     const squares = t.split(/[-:]/).filter(Boolean);
     // '?' = file letter lost by OCR, resolved against legal moves.
@@ -293,7 +345,7 @@
       return sameEnds && containsInOrder(m.path, sqs);
     });
     if (matches.length === 0) {
-      return { error: 'нелегальний хід', legal: legal.map(notation) };
+      return { error: 'нелегальний хід', legal: [...new Set(legal.map(notation))] };
     }
     const hasWildcard = sqs.some((s) => s.includes('?'));
     if (hasWildcard && matches.length > 1) {
@@ -346,6 +398,12 @@
   // Pull move tokens out of free text (OCR output or a pasted game record).
   // Lost letters/digits become '?' and are resolved later against legal moves.
   function extractMoves(text) {
+    if (V.numeric) {
+      let t = String(text).toLowerCase().replace(/[×:]/g, 'x').replace(/[–—]/g, '-');
+      t = t.replace(/\s*([-x])\s*/g, '$1');
+      t = t.replace(/(^|\s)\d+\.+/g, ' ');
+      return t.split(/\s+/).filter((w) => /^\d{1,2}([-x]\d{1,2})+$/.test(w) && parseMoveText(w));
+    }
     const cyr = { 'а': 'a', 'в': 'b', 'с': 'c', 'д': 'd', 'е': 'e', 'ф': 'f', 'г': 'g', 'һ': 'h', 'н': 'h' };
     let t = String(text).toLowerCase().replace(/[авсдефгһн]/g, (ch) => cyr[ch] || ch);
     t = t.replace(/[x×]/g, ':').replace(/[–—]/g, '-');
@@ -697,7 +755,7 @@
       ['White', opts.white || ''],
       ['Black', opts.black || ''],
       ['Result', result],
-      ['GameType', '25'],
+      ['GameType', V.gameType],
     ];
     if (!samePosition(start, initialPosition())) {
       tags.push(['SetUp', '1']);
@@ -730,14 +788,20 @@
     return out.join('\n');
   }
 
-  const api = {
-    FILES, DARK, sq, parseSq, isDark, colorOf, isKing,
+  return {
+    variant: V.id, size: N, FILES, DARK, sq, parseSq, isDark, colorOf, isKing,
     initialPosition, emptyPosition, clonePos,
     generateMoves, applyMove, notation, findMove, playMoves,
     normalizeMoveText, parseMoveText, extractMoves,
     toFEN, fromFEN, samePosition, toPDN,
     isProblemNotation, parseProblem, playProblem, splitSolutions, movetext,
   };
+  }
+
+  const api = makeEngine(VARIANTS.ru);
+  api.intl = makeEngine(VARIANTS.intl);
+  api.ru = api;
+  api.forVariant = (id) => (id === 'intl' ? api.intl : api);
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;

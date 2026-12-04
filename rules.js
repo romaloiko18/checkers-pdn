@@ -485,7 +485,9 @@
       .replace(/[АВСД]/g, (ch) => CYR_UPPER[ch])
       .replace(/[x×]/g, ':')
       .replace(/[–—]/g, '-')
-      .replace(/!(?:1|l|I|\|)/g, '!!'); // OCR reads "!!" as "!1"
+      .replace(/!(?:1|l|I|\|)/g, '!!') // OCR reads "!!" as "!1"
+      // "(c7 A)", "(d4 B)": variation marker separated by a space.
+      .replace(/([a-h][1-8?][!?]*)\s+([A-D])(?=\s*\))/g, '$1$2');
     const tokens = [];
     // Rank may be misread as a letter ("fa+" for "f4+", "hfd" for "hf4"): it becomes '?'.
     const moveRe = /^([a-h])?([a-h])([1-8?]|[a-z](?=[^a-z0-9]|$))((?:[-:][a-h][1-8?])*)([!?]*)([+=])?([A-D](?![a-z(]))?/;
@@ -685,18 +687,32 @@
     const mainSide = start.turn;
     const main = playLine(start, parsed.main, mainSide);
     const varErrors = [];
-    for (const [letter, items] of Object.entries(parsed.vars)) {
-      const at = main.markers[letter];
-      if (!at) {
-        varErrors.push({ letter, message: 'варіант ' + letter + ' не прив\'язаний до ходу' });
-        continue;
+    // Markers may sit inside a variation ("A(f4) ... e7(d4 B)"): resolve in waves.
+    const markers = Object.assign({}, main.markers);
+    const pending = Object.keys(parsed.vars);
+    let progress = true;
+    while (pending.length > 0 && progress) {
+      progress = false;
+      for (let i = 0; i < pending.length; i++) {
+        const letter = pending[i];
+        const at = markers[letter];
+        if (!at) {
+          continue;
+        }
+        pending.splice(i, 1);
+        i--;
+        progress = true;
+        const v = playLine(at.posBefore, parsed.vars[letter], mainSide);
+        at.vars = at.vars || [];
+        at.vars.push(v.moves);
+        Object.assign(markers, v.markers);
+        if (v.error) {
+          varErrors.push({ letter, message: 'варіант ' + letter + ': ' + v.error.message, legal: v.error.legal });
+        }
       }
-      const v = playLine(at.posBefore, items, mainSide);
-      at.vars = at.vars || [];
-      at.vars.push(v.moves);
-      if (v.error) {
-        varErrors.push({ letter, message: 'варіант ' + letter + ': ' + v.error.message, legal: v.error.legal });
-      }
+    }
+    for (const letter of pending) {
+      varErrors.push({ letter, message: 'варіант ' + letter + ' не прив\'язаний до ходу' });
     }
     return { moves: main.moves, error: main.error, varErrors, result: parsed.result, parsed };
   }

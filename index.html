@@ -228,8 +228,8 @@
   </div>
 </main>
 
-<script src="rules.js?v=10"></script>
-<script src="vision.js?v=10"></script>
+<script src="rules.js?v=12"></script>
+<script src="vision.js?v=12"></script>
 <script>
 (function () {
   'use strict';
@@ -995,6 +995,24 @@
     return tesseractLoading;
   }
 
+  // A page may hold more than the solution: links, a legality note ("Лег.:
+  // fd6(ce5)..."), captions. Keep the line that plays through on the board;
+  // if none does, keep the whole text so the error is visible.
+  function bestProblemLine(g, text) {
+    const R = E(g);
+    const whole = text.replace(/\s+/g, ' ').trim();
+    const lines = text.split(/\n+/).map((l) => l.trim()).filter((l) => R.isProblemNotation(l) && !/:\/\//.test(l));
+    let best = null;
+    for (const line of lines) {
+      const p = R.playProblem(g.pos, line);
+      const clean = !p.error && p.varErrors.length === 0 && p.moves.length > 0;
+      if (clean && (!best || p.moves.length > best.n)) {
+        best = { line, n: p.moves.length };
+      }
+    }
+    return best ? best.line : whole;
+  }
+
   // Put OCR text into games: "001. ..." goes to position 1, and so on.
   function distributeText(text) {
     const numbered = window.Rules.splitSolutions(text);
@@ -1017,7 +1035,7 @@
     const g = state.games[0];
     const R = E(g);
     if (R.isProblemNotation(text)) {
-      g.movesText = text.replace(/\s+/g, ' ').trim();
+      g.movesText = bestProblemLine(g, text);
       return 1;
     }
     const tokens = R.extractMoves(text);

@@ -18,5 +18,13 @@
     "file": "kings-stacked/01.png",
     "fen": "W:WKa5,c5,c3,g3,a1,c1,e1:BKd8,e7,g7,e5,g5,f4,a3,h2",
     "note": "Narizky 13: kings drawn as two stacked pieces (d8 black, a5 white), coloured hatching"
+  },
+  {
+    "file": "fmjd-dias/01.png",
+    "boards": [
+      "W:WKa7,g7,b6,f6,g5:Bf8,Kd6,h6,a5,e5,d4",
+      "W:WKd8,Ka7,g7,b6,f6,g5,Kf4:BKb8,f8,c7,h6,a5,d4"
+    ],
+    "note": "fmjd.org dias2 (Shkludov 2022): grey/blue squares, spiral pieces (white = orange), crown kings; problem + legality diagram ('Лег.')"
   }
 ]

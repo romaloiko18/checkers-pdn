@@ -152,7 +152,7 @@
         for (let x = 0; x + s <= w; x += step) {
           for (const n of GRIDS) {
             const r = scoreBoard(I, x, y, s, n);
-            if (r.score > 20) {
+            if (r.score > 12) {
               cands.push({ score: r.score, x, y, s, step, n });
             }
           }
@@ -512,7 +512,14 @@
         score -= mid - r;
       }
     }
-    return score >= 0 ? 0 : 1;
+    // Diagrams are printed with white at the bottom. In problems white often
+    // sits high up, so flip only for crowded game-like positions.
+    const count = cells.filter((cl) => cl.label).length;
+    const crowded = count >= n * 2;
+    if (crowded && score < 0) {
+      return 1;
+    }
+    return 0;
   }
 
   // Draw the board area white so OCR reads only the text around it.

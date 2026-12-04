@@ -165,6 +165,14 @@ test('OCR misreads in book notation are recovered', () => {
   assert.strictEqual(r4.moves.length, BOOK[3][2]);
 });
 
+test('fmjd style: spaced variation markers', () => {
+  const fen = 'W:WKa7,g7,b6,f6,g5:Bf8,Kd6,h6,a5,e5,d4';
+  const r = R.playProblem(R.fromFEN(fen), 'e7(c7 A), ee3, b8, c1+ A(f4), g5(f4), c7(g3), d8(h2), e7(d4 B), g1+ B(b4), a3(g1), a3-c5+');
+  assert.strictEqual(r.error, null, r.error && r.error.message);
+  assert.deepStrictEqual(r.varErrors, []);
+  assert.strictEqual(r.result, '+');
+});
+
 // ---------- international 10x10 ----------
 const I = R.intl;
 const inot = (pos) => I.generateMoves(pos).map(I.notation).sort();

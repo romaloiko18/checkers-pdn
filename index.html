@@ -81,6 +81,9 @@
   .tabs .mark.err { color: var(--err); }
   .tabs button.on .mark.err { color: #ffb4ab; }
   .mv.auto { background: #f2f0ec; color: var(--muted); font-style: italic; }
+  .legend { display: grid; gap: 6px; margin-top: 12px; padding: 10px 12px; background: #faf8f5; border: 1px solid var(--line); border-radius: 10px; font-size: 16px; }
+  .legend div { display: flex; align-items: center; gap: 10px; }
+  .legend .mv { font: 15px ui-monospace, monospace; flex-shrink: 0; min-width: 64px; text-align: center; }
   .vars { margin-top: 8px; font: 16px ui-monospace, monospace; color: var(--muted); }
   details { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
   summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; font-weight: 600; }
@@ -147,6 +150,7 @@
       <p class="note" style="margin-top:0">Підходить і запис партії (<code>1. c3-d4 f6-e5</code>), і запис розв'язку з книги (<code>c5!, d6!!(c5) d4(e1)</code>).</p>
       <textarea id="movesText" placeholder="1. c3-d4 f6-e5 2. d4:f6 g7:e5"></textarea>
       <div id="moves"></div>
+      <div id="legend" class="legend" hidden></div>
       <div id="vars" class="vars"></div>
       <div id="moveMsg" role="status"></div>
       <div class="row">
@@ -425,6 +429,7 @@
     msg.className = '';
     msg.textContent = '';
     $('vars').innerHTML = '';
+    renderLegend(check);
     if (check.count === 0 && !check.error) {
       return;
     }
@@ -463,6 +468,34 @@
         (autoCount ? ' Сірим: ' + autoCount + ' вимушених ходів, пропущених у книзі.' : '') +
         (check.comment ? ' ' + check.comment + '.' : '');
     }
+  }
+
+  // Plain-language key for the colors of the move chips; only the colors in use.
+  function renderLegend(check) {
+    const box = $('legend');
+    box.innerHTML = '';
+    const used = new Set(check.chips.map((c) => c.cls));
+    const rows = [
+      ['ok', 'хід', 'хід із тексту, перевірений за правилами'],
+      ['auto', 'хід', 'хід, пропущений у книзі (вимушений, інших немає); додано автоматично'],
+      ['error', 'хід', 'помилка: такий хід неможливий, виправте текст або дошку'],
+      ['unchecked', 'хід', 'не перевірено через помилку вище'],
+    ];
+    for (const [cls, sample, text] of rows) {
+      if (!used.has(cls)) {
+        continue;
+      }
+      const row = document.createElement('div');
+      const chip = document.createElement('span');
+      chip.className = 'mv ' + cls;
+      chip.textContent = sample;
+      const label = document.createElement('span');
+      label.textContent = text;
+      row.appendChild(chip);
+      row.appendChild(label);
+      box.appendChild(row);
+    }
+    box.hidden = box.children.length === 0;
   }
 
   $('movesText').addEventListener('input', () => {

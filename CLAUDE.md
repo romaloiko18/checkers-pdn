@@ -3,3 +3,5 @@
 Static site (GitHub Pages, no build step). Code in English, UI text in Ukrainian.
 Run tests: `node rules.test.js`. Local preview: `python3 -m http.server 8777`.
 Use braces for every if/else/for/while.
+Bump ?v=N in index.html script tags on every change to rules.js / vision.js (browser cache).
+Recognition regression: open `samples/test.html` in the preview. New sample = image in `samples/<source>/` + entry in `samples/expected.json`.

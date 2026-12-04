@@ -218,6 +218,23 @@
     return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
   }
 
+  // 1D two-means: threshold between the dark and light groups of values.
+  function twoMeansSplit(values) {
+    let a = Math.min(...values);
+    let b = Math.max(...values);
+    for (let i = 0; i < 20; i++) {
+      const t = (a + b) / 2;
+      const low = values.filter((v) => v <= t);
+      const high = values.filter((v) => v > t);
+      if (low.length === 0 || high.length === 0) {
+        break;
+      }
+      a = low.reduce((x, y) => x + y, 0) / low.length;
+      b = high.reduce((x, y) => x + y, 0) / high.length;
+    }
+    return (a + b) / 2;
+  }
+
   function median(arr) {
     if (arr.length === 0) {
       return 0;
@@ -283,21 +300,38 @@
     }
     const lightLum = median(lightCenters.map((p) => p.lum));
     const darkLum = median(cells.map((cl) => cl.features.corner.lum));
-    const mid = (lightLum + darkLum) / 2;
     const useKnn = examples && examples.length >= 32;
 
+    // Texture of an empty playing square: on printed boards the dark squares
+    // are often hatched, so "empty" is not the same as "uniform".
+    const lumClose = (f) => Math.abs(f.center.lum - f.corner.lum) < 20 && Math.abs(f.ring.lum - f.corner.lum) < 20;
+    const emptyLike = cells.filter((cl) => lumClose(cl.features));
+    const emptyStd = median(emptyLike.map((cl) => cl.features.inner.std));
+    const stdLimit = Math.max(25, emptyStd * 1.3);
+
+    const pieces = [];
     for (const cl of cells) {
       const f = cl.features;
       if (useKnn) {
         cl.label = knn(f.thumb, examples, 3);
         continue;
       }
-      const isEmpty = colorDist(f.center, f.corner) < 40 && f.inner.std < 25;
+      const isEmpty = lumClose(f) && colorDist(f.center, f.corner) < 45 && f.inner.std < stdLimit;
       if (isEmpty) {
         cl.label = '';
         continue;
       }
-      cl.label = f.ring.lum > mid ? 'w' : 'b';
+      pieces.push(cl);
+    }
+
+    // White vs black: split by the body brightness actually seen on this image
+    // (outlined white pieces in books are much darker than a plain white disc).
+    const rings = pieces.map((cl) => cl.features.ring.lum);
+    const lo = Math.min(...rings);
+    const hi = Math.max(...rings);
+    const split = hi - lo > 80 ? twoMeansSplit(rings) : 128;
+    for (const cl of pieces) {
+      cl.label = cl.features.ring.lum > split ? 'w' : 'b';
     }
 
     // Kings: noticeably more internal detail than the men of the same color.
@@ -306,7 +340,9 @@
       if (useKnn || group.length === 0) {
         continue;
       }
-      const base = median(group.map((cl) => cl.features.inner.std));
+      // Lower median: with few pieces, a king must not become the baseline itself.
+      const stds = group.map((cl) => cl.features.inner.std).sort((p, q) => p - q);
+      const base = stds[Math.floor((stds.length - 1) / 2)];
       for (const cl of group) {
         const s = cl.features.inner.std;
         const stands = s > Math.max(18, base * 1.8);

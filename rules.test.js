@@ -173,6 +173,16 @@ test('fmjd style: spaced variation markers', () => {
   assert.strictEqual(r.result, '+');
 });
 
+test('findSolutions cuts solutions by format, keeps variations, drops links and notes', () => {
+  const ocr = 'e x., 2022.\n1e. d6(ce5), dc7(d6)...\nh://fd.g/da2/ae/16633944472.g\ne7(c7 A), ee3, b8, c1+ A(f4), g5(f4),\nc7(g3), d8(h2), e7(d4 B), g1+ B(b4), a3(g1), a3-c5+\neaa gaa x+a';
+  const segs = R.findSolutions(ocr);
+  const main = segs.find((x) => x.startsWith('e7(c7'));
+  assert.ok(main && main.endsWith('a3-c5+'), JSON.stringify(segs));
+  assert.ok(!segs.some((x) => x.includes('//')));
+  const book = R.findSolutions('001. c5!, d6 f4+ Фейсбук, 07.12.2025 002. e5!!(f2) a7+ text');
+  assert.deepStrictEqual(book, ['001. c5!, d6 f4+', '002. e5!!(f2) a7+']);
+});
+
 // ---------- international 10x10 ----------
 const I = R.intl;
 const inot = (pos) => I.generateMoves(pos).map(I.notation).sort();

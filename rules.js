@@ -717,6 +717,64 @@
     return { moves: main.moves, error: main.error, varErrors, result: parsed.result, parsed };
   }
 
+  // Cut free text (OCR of a page) into candidate solutions by their format only:
+  // a run of move-like words, ended by "+" or "=" unless lettered variations
+  // ("A(f4) ...") follow. Which board a candidate belongs to is decided later
+  // by playing it, never by numbers or position on the page.
+  function isNotationWord(w) {
+    if (/^\d+\.+$/.test(w)) {
+      return true; // move number "12." / "1..."
+    }
+    if (/^\d{1,2}([-x:]\d{1,2})+[,!?+=)]*$/.test(w)) {
+      return true; // numeric 10x10 move "32-28"
+    }
+    if (/^[A-D]{1,2}\)[,.]*$/.test(w)) {
+      return true; // variation marker split off by a space: "(c7 A),"
+    }
+    if (/^1[1-8][!?+=,)]*$/.test(w)) {
+      return true; // OCR "18" for "f8"
+    }
+    return /^[a-hA-D0-9:x\-!?()+=\/,.|]+$/.test(w) && /[a-h]/.test(w);
+  }
+
+  function findSolutions(text) {
+    const words = String(text)
+      .replace(/[авсдефгһн]/g, (ch) => CYR_LOWER[ch])
+      .replace(/[АВСД]/g, (ch) => CYR_UPPER[ch])
+      .replace(/[–—]/g, '-')
+      .replace(/\S*:\/\/\S*/g, ' \u0000 ') // links break a run
+      .split(/\s+/)
+      .filter(Boolean);
+    const out = [];
+    let cur = [];
+    const flush = () => {
+      if (cur.length > 0) {
+        out.push(cur.join(' '));
+      }
+      cur = [];
+    };
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (!isNotationWord(w)) {
+        flush();
+        continue;
+      }
+      cur.push(w);
+      if (/\.\.\.$/.test(w) && !/^\d+\.+$/.test(w)) {
+        flush(); // "dc7(d6)..." - an excerpt, not a full solution
+        continue;
+      }
+      const ends = /[+=][,.)]*$/.test(w);
+      const next = words[i + 1] || '';
+      const variationFollows = /^[A-D]\(/.test(next);
+      if (ends && !variationFollows) {
+        flush();
+      }
+    }
+    flush();
+    return out;
+  }
+
   // Split a page of solutions "001. ... 002. ..." into { 1: '...', 2: '...' }.
   function splitSolutions(text) {
     const out = {};
@@ -810,7 +868,7 @@
     generateMoves, applyMove, notation, findMove, playMoves,
     normalizeMoveText, parseMoveText, extractMoves,
     toFEN, fromFEN, samePosition, toPDN,
-    isProblemNotation, parseProblem, playProblem, splitSolutions, movetext,
+    isProblemNotation, parseProblem, playProblem, splitSolutions, findSolutions, movetext,
   };
   }
 

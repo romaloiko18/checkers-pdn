@@ -228,8 +228,8 @@
   </div>
 </main>
 
-<script src="rules.js?v=12"></script>
-<script src="vision.js?v=12"></script>
+<script src="rules.js?v=13"></script>
+<script src="vision.js?v=13"></script>
 <script>
 (function () {
   'use strict';
@@ -724,23 +724,6 @@
     renderBoard();
   });
 
-  // In an ordinary game record, if the first move starts from a black piece, black moves first.
-  function autoTurnFromMoves(g) {
-    const R = E(g);
-    if (R.isProblemNotation(g.movesText)) {
-      return;
-    }
-    const t = R.extractMoves(g.movesText)[0];
-    const parsed = t && R.parseMoveText(t);
-    if (!parsed) {
-      return;
-    }
-    const p = g.pos.pieces[parsed.squares[0]];
-    if (p) {
-      g.pos.turn = p.toLowerCase();
-    }
-  }
-
   // ---------- image + detection ----------
   function setStatus(text, isErr) {
     $('status').textContent = text;
@@ -995,59 +978,102 @@
     return tesseractLoading;
   }
 
-  // A page may hold more than the solution: links, a legality note ("Лег.:
-  // fd6(ce5)..."), captions. Keep the line that plays through on the board;
-  // if none does, keep the whole text so the error is visible.
-  function bestProblemLine(g, text) {
-    const R = E(g);
-    const whole = text.replace(/\s+/g, ' ').trim();
-    const lines = text.split(/\n+/).map((l) => l.trim()).filter((l) => R.isProblemNotation(l) && !/:\/\//.test(l));
-    let best = null;
-    for (const line of lines) {
-      const p = R.playProblem(g.pos, line);
-      const clean = !p.error && p.varErrors.length === 0 && p.moves.length > 0;
-      if (clean && (!best || p.moves.length > best.n)) {
-        best = { line, n: p.moves.length };
-      }
-    }
-    return best ? best.line : whole;
-  }
-
-  // Put OCR text into games: "001. ..." goes to position 1, and so on.
-  function distributeText(text) {
-    const numbered = window.Rules.splitSolutions(text);
-    const keys = Object.keys(numbered).map(Number).sort((a, b) => a - b);
-    let filled = 0;
-    if (keys.length > 0) {
-      // numbering may not start at 1 (a later page of a book): map by order
-      keys.forEach((k, i) => {
-        const g = state.games[i];
-        if (g) {
-          g.movesText = numbered[k].replace(/\s+/g, ' ');
-          if (!g.name) {
-            g.name = 'Задача ' + k;
-          }
-          filled++;
-        }
-      });
-      return filled;
-    }
-    const g = state.games[0];
+  // Try one candidate text on a game's board. Returns { score, text, turn } when
+  // it plays through cleanly, else null. Book notation does not say who moves,
+  // so both sides are tried; a game record names it by its first move.
+  function tryOnBoard(g, text) {
     const R = E(g);
     if (R.isProblemNotation(text)) {
-      g.movesText = bestProblemLine(g, text);
-      return 1;
+      let best = null;
+      for (const turn of [g.pos.turn, g.pos.turn === 'w' ? 'b' : 'w']) {
+        const start = R.clonePos(g.pos);
+        start.turn = turn;
+        const p = R.playProblem(start, text);
+        const clean = !p.error && p.varErrors.length === 0 && p.moves.length > 0;
+        if (clean && (!best || p.moves.length > best.score)) {
+          best = { score: p.moves.length, text, turn };
+        }
+      }
+      return best;
     }
     const tokens = R.extractMoves(text);
-    if (tokens.length === 0) {
-      return 0;
+    if (tokens.length < 2) {
+      return null;
     }
-    g.movesText = tokens.join(' ');
-    autoTurnFromMoves(g);
-    // Show moves recovered by the rules instead of raw OCR guesses like "a?".
-    const played = R.playMoves(g.pos, tokens).results;
-    g.movesText = played.map((res) => res.notation || res.text).join(' ');
-    return 1;
+    const first = R.parseMoveText(tokens[0]);
+    const piece = first && g.pos.pieces[first.squares[0]];
+    const start = R.clonePos(g.pos);
+    if (piece) {
+      start.turn = piece.toLowerCase();
+    }
+    const played = R.playMoves(start, tokens).results;
+    if (!played.every((r) => r.status === 'ok')) {
+      return null;
+    }
+    return { score: played.length, text: played.map((r) => r.notation).join(' '), turn: start.turn };
+  }
+
+  // Candidate texts from one solution: OCR may glue junk in front, so a few
+  // leading words may be dropped.
+  function trims(seg) {
+    const words = seg.split(' ');
+    const out = [];
+    for (let k = 0; k < Math.min(4, words.length - 1); k++) {
+      out.push(words.slice(k).join(' '));
+    }
+    if (out.length === 0) {
+      out.push(seg);
+    }
+    return out;
+  }
+
+  // Find the solutions in the text by their format and give each to the board
+  // on which it plays through. Nothing is guessed: a solution that fits two
+  // boards equally, or a board with no fitting solution, is reported.
+  function distributeText(text) {
+    const segs = window.Rules.findSolutions(text);
+    const fits = []; // { gi, si, score, text, turn }
+    state.games.forEach((g, gi) => {
+      segs.forEach((seg, si) => {
+        let best = null;
+        for (const t of trims(seg)) {
+          const r = tryOnBoard(g, t);
+          if (r && (!best || r.score > best.score)) {
+            best = r;
+          }
+        }
+        if (best) {
+          fits.push(Object.assign({ gi, si }, best));
+        }
+      });
+    });
+    fits.sort((a, b) => b.score - a.score);
+    const usedG = new Set();
+    const usedS = new Set();
+    const ambiguous = [];
+    for (const f of fits) {
+      if (usedG.has(f.gi) || usedS.has(f.si)) {
+        continue;
+      }
+      const rival = fits.find((o) => o !== f && o.si === f.si && o.score === f.score && !usedG.has(o.gi));
+      if (rival) {
+        ambiguous.push(f.gi + 1, rival.gi + 1);
+        usedS.add(f.si);
+        continue;
+      }
+      const g = state.games[f.gi];
+      g.movesText = f.text;
+      g.pos.turn = f.turn;
+      usedG.add(f.gi);
+      usedS.add(f.si);
+    }
+    const missing = state.games.map((g, i) => i).filter((i) => !usedG.has(i)).map((i) => i + 1);
+    // One board and nothing fits: show the longest text anyway, so the red
+    // moves tell what to fix (the file only takes moves that play).
+    if (state.games.length === 1 && usedG.size === 0 && segs.length > 0) {
+      state.games[0].movesText = segs.slice().sort((a, b) => b.length - a.length)[0];
+    }
+    return { filled: usedG.size, missing, ambiguous: [...new Set(ambiguous)], found: segs.length };
   }
 
   async function runOcr() {
@@ -1066,14 +1092,24 @@
       const { data } = await worker.recognize(canvas);
       await worker.terminate();
       window.lastOcrText = data.text;
-      const filled = distributeText(data.text);
-      if (filled === 0) {
-        note.textContent = 'Ходів у тексті не знайдено.';
+      const d = distributeText(data.text);
+      const parts = [];
+      if (d.found === 0) {
+        parts.push('Ходів у тексті не знайдено.');
       } else if (state.games.length > 1) {
-        note.textContent = 'Ходи знайдено для позицій: ' + filled + ' з ' + state.games.length + '.';
+        parts.push('Розв\'язок зійшовся з дошкою для позицій: ' + d.filled + ' з ' + state.games.length + '.');
+      } else if (d.filled === 1) {
+        parts.push('Розв\'язок зійшовся з дошкою.');
       } else {
-        note.textContent = 'Ходи знайдено.';
+        parts.push('Розв\'язок не зійшовся з дошкою: перевірте позицію або виправте ходи.');
       }
+      if (state.games.length > 1 && d.missing.length > 0) {
+        parts.push('Без розв\'язку: ' + d.missing.join(', ') + '.');
+      }
+      if (d.ambiguous.length > 0) {
+        parts.push('Один розв\'язок підходить до кількох позицій (' + d.ambiguous.join(', ') + '), не приліплено.');
+      }
+      note.textContent = parts.join(' ');
       selectGame(state.cur);
     } catch (err) {
       note.textContent = 'Помилка OCR: ' + err.message;

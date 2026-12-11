@@ -8,6 +8,9 @@
   const VARIANTS = {
     ru: { id: 'ru', size: 8, rows: 3, numeric: false, maxCapture: false, promoteMidCapture: true, gameType: '25' },
     intl: { id: 'intl', size: 10, rows: 4, numeric: true, maxCapture: true, promoteMidCapture: false, gameType: '20' },
+    // Brazilian: Russian board and notation, international rules. GameType 26 is the PDN standard;
+    // what Aurora writes for it is not confirmed yet.
+    br: { id: 'br', size: 8, rows: 3, numeric: false, maxCapture: true, promoteMidCapture: false, gameType: '26' },
   };
 
   function makeEngine(V) {
@@ -489,10 +492,12 @@
       .replace(/[–—]/g, '-')
       .replace(/!(?:1|l|I|\|)/g, '!!') // OCR reads "!!" as "!1"
       // "(c7 A)", "(d4 B)": variation marker separated by a space.
-      .replace(/([a-h][1-8?][!?]*)\s+([A-D])(?=\s*\))/g, '$1$2');
+      // Several markers on one move ("(d4 BC)") and numbered ones ("(c5 A1)") too.
+      .replace(/([a-h][1-8?][!?]*)\s+([a-d])(?=\s*\))/g, (m, mv, mark) => mv + ' ' + mark.toUpperCase()) // "(b6 a)"
+      .replace(/([a-h][1-8?][!?]*)\s+((?:[A-D]\d?)+)(?=\s*\))/g, '$1$2');
     const tokens = [];
     // Rank may be misread as a letter ("fa+" for "f4+", "hfd" for "hf4"): it becomes '?'.
-    const moveRe = /^([a-h])?([a-h])([1-8?]|[a-z](?=[^a-z0-9]|$))((?:[-:][a-h][1-8?])*)([!?]*)([+=])?([A-D](?![a-z(]))?/;
+    const moveRe = /^([a-h]{1,3})?([a-h])([1-8?]|[a-z](?=[^a-z0-9]|$))((?:[-:][a-h][1-8?])*)([!?]*)([+=])?((?:[A-D]\d?)+(?![a-z0-9(]))?/;
     // File misread as "1" ("18" for "f8"): becomes '?'.
     const digitRe = /^1([1-8])([!?]*)([+=])?(?=[\s,()+=!?]|$)/;
     let i = 0;
@@ -508,9 +513,10 @@
         i++;
         continue;
       }
-      if (/[A-D]/.test(ch) && /^\s*\(/.test(t.slice(i + 1))) {
-        tokens.push({ type: 'var', letter: ch });
-        i++;
+      const varName = /[A-D]/.test(ch) ? /^([A-D]\d?)\s*\(/.exec(t.slice(i)) : null;
+      if (varName) {
+        tokens.push({ type: 'var', letter: varName[1] });
+        i += varName[1].length;
         continue;
       }
       const prev = i > 0 ? t[i - 1] : ' ';
@@ -522,8 +528,10 @@
           const rank = /[1-8?]/.test(m[3]) ? m[3] : '?';
           tokens.push({
             type: 'move',
-            text: m[0].replace(/[+=]?[A-D]?$/, '').replace(/[!?]+$/, ''),
-            from: m[4] ? null : (m[1] || null),
+            text: m[0].replace(/[+=]?(?:[A-D]\d?)*$/, '').replace(/[!?]+$/, ''),
+            from: m[4] ? null : (m[1] ? m[1][0] : null),
+            // "hdg5", "fed8": files of the squares a capture lands on along the way
+            via: m[4] || !m[1] ? [] : m[1].slice(1).split(''),
             sq: m[2] + rank,
             rest: m[4] ? m[4].split(/[-:]/).filter(Boolean) : [],
             ann: m[5] || '',
@@ -607,9 +615,33 @@
       if (!sqMatch(end, item.sq)) {
         return false;
       }
-      return !item.from || m.path[0][0] === item.from;
+      if (item.from && m.path[0][0] !== item.from) {
+        return false;
+      }
+      let at = 1;
+      for (const file of item.via || []) {
+        while (at < m.path.length - 1 && m.path[at][0] !== file) {
+          at++;
+        }
+        if (at >= m.path.length - 1) {
+          return false;
+        }
+        at++;
+      }
+      return true;
     });
-    return { legal, matches };
+    // A king may stop on different squares mid-capture and still take the same
+    // pieces and end on the same square: that is one move, not two.
+    const seen = new Set();
+    const distinct = matches.filter((m) => {
+      const key = m.path[0] + '>' + m.path[m.path.length - 1] + '|' + m.captured.slice().sort().join(',');
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+    return { legal, matches: distinct };
   }
 
   function sideName(turn) {
@@ -638,8 +670,33 @@
       }
       const side = item.depth > 0 ? (mainSide === 'w' ? 'b' : 'w') : mainSide;
       if (pos.turn !== side) {
-        const forced = generateMoves(pos);
-        if (forced.length !== 1) {
+        let forced = generateMoves(pos);
+        let inferred = false;
+        if (forced.length > 1) {
+          // The author skipped a reply that is not forced (usually a capture that
+          // can go two ways). Keep the replies after which the rest plays through;
+          // the first goes to the line, the others become variations.
+          const rest = items.slice(k);
+          const fits = [];
+          for (const m of forced) {
+            const sub = playLine(applyMove(pos, m), rest, mainSide);
+            if (!sub.error) {
+              fits.push({ m, sub });
+            }
+          }
+          if (fits.length > 0) {
+            const first = { n: notation(fits[0].m), ann: '', auto: true, inferred: true, posBefore: pos };
+            first.vars = fits.slice(1).map((f) => [{ n: notation(f.m), ann: '', auto: true, inferred: true, posBefore: pos }].concat(f.sub.moves));
+            if (first.vars.length === 0) {
+              delete first.vars;
+            }
+            moves.push(first);
+            pos = applyMove(pos, fits[0].m);
+            forced = [];
+            inferred = true;
+          }
+        }
+        if (!inferred && forced.length !== 1) {
           return {
             moves, markers,
             error: {
@@ -649,17 +706,31 @@
             },
           };
         }
-        moves.push({ n: notation(forced[0]), ann: '', auto: true, posBefore: pos });
-        pos = applyMove(pos, forced[0]);
+        if (!inferred) {
+          moves.push({ n: notation(forced[0]), ann: '', auto: true, posBefore: pos });
+          pos = applyMove(pos, forced[0]);
+        }
       }
       const { legal } = matchItem(pos, item);
       let { matches } = matchItem(pos, item);
+      let typo = false;
+      if (matches.length === 0 && item.from && item.rest.length === 0 && !item.sq.includes('?')) {
+        // "dc3" with no piece on the d-file: an author's slip, if exactly one piece can go to c3.
+        const anyFrom = matchItem(pos, Object.assign({}, item, { from: null, via: [] })).matches;
+        if (anyFrom.length === 1) {
+          matches = anyFrom;
+          typo = true;
+        }
+      }
       const hasWildcard = item.sq.includes('?') || item.rest.some((x) => x.includes('?'));
-      if (matches.length > 1 && hasWildcard) {
-        // OCR lost a character: keep the reading with which the rest of the solution plays through.
+      let pickedByRest = false;
+      if (matches.length > 1) {
+        // Two pieces can make the move ("b8": a7-b8 or c7-b8), or OCR lost a character:
+        // keep the reading with which the rest of the solution plays through.
         const fits = matches.filter((m) => !playLine(applyMove(pos, m), items.slice(k + 1), mainSide).error);
         if (fits.length === 1) {
           matches = fits;
+          pickedByRest = !hasWildcard;
         }
       }
       if (matches.length !== 1) {
@@ -674,9 +745,15 @@
         };
       }
       const mv = { n: notation(matches[0]), ann: item.ann, term: item.term, auto: false, posBefore: pos };
+      if (pickedByRest) {
+        mv.inferred = true;
+      }
+      if (typo) {
+        mv.typo = item.text;
+      }
       moves.push(mv);
-      if (item.marker) {
-        markers[item.marker] = mv;
+      for (const name of (item.marker || '').match(/[A-D]\d?/g) || []) {
+        markers[name] = mv;
       }
       pos = applyMove(pos, matches[0]);
     }
@@ -707,6 +784,9 @@
         const v = playLine(at.posBefore, parsed.vars[letter], mainSide);
         at.vars = at.vars || [];
         at.vars.push(v.moves);
+        if (v.error) {
+          v.moves.failed = letter; // callers may drop a variation that does not play through
+        }
         Object.assign(markers, v.markers);
         if (v.error) {
           varErrors.push({ letter, message: 'варіант ' + letter + ': ' + v.error.message, legal: v.error.legal });
@@ -854,7 +934,7 @@
     if (/^\d{1,2}([-x:]\d{1,2})+[,!?+=)]*$/.test(w)) {
       return true; // numeric 10x10 move "32-28"
     }
-    if (/^[A-D]{1,2}\)[,.]*$/.test(w)) {
+    if (/^(?:[A-D]\d?){1,3}\)[,.]*$/.test(w)) {
       return true; // variation marker split off by a space: "(c7 A),"
     }
     if (/^1[1-8][!?+=,)]*$/.test(w)) {
@@ -893,7 +973,7 @@
       }
       const ends = /[+=][,.)]*$/.test(w);
       const next = words[i + 1] || '';
-      const variationFollows = /^[A-D]\(/.test(next);
+      const variationFollows = /^[A-D]\d?\(/.test(next);
       if (ends && !variationFollows) {
         flush();
       }
@@ -1022,7 +1102,70 @@
     return out.join('\n');
   }
 
+  // ---------- PDN, Aurora Borealis dialect ----------
+  // Format taken from files saved by Aurora Borealis 3.6 itself:
+  //   captures "a3xg5" (start and end square only), black moves never numbered,
+  //   a variation is "( ... )" right after the move it replaces, comments "{ ... }".
+  function auroraMove(n) {
+    const isCapture = n.indexOf(':') >= 0 || n.indexOf('x') >= 0;
+    const squares = n.split(/[:x-]/);
+    return squares[0] + (isCapture ? 'x' : '-') + squares[squares.length - 1];
+  }
+
+  function auroraComment(text) {
+    return '{ ' + String(text).replace(/[{}]/g, '').replace(/\s+/g, ' ').trim() + ' }';
+  }
+
+  function auroraMovetext(moves, turn, num) {
+    const out = [];
+    for (const raw of moves) {
+      const m = typeof raw === 'string' ? { n: raw } : raw;
+      if (m.comment) {
+        out.push(auroraComment(m.comment));
+      }
+      const text = auroraMove(m.n);
+      out.push(turn === 'w' ? num + '. ' + text : text);
+      for (const v of m.vars || []) {
+        out.push('( ' + auroraMovetext(v, turn, num) + ' )');
+      }
+      if (turn === 'b') {
+        num++;
+      }
+      turn = turn === 'w' ? 'b' : 'w';
+    }
+    return out.join(' ');
+  }
+
+  const AURORA_RESULTS = { '2-0': '1-0', '0-2': '0-1', '1-1': '1/2-1/2' };
+
+  // Build one game the way Aurora Borealis writes it. Text only: save the file
+  // as Windows-1251 with CRLF line ends (see encodeCp1251).
+  function toAuroraPDN(opts) {
+    const start = opts.start;
+    const result = AURORA_RESULTS[opts.result] || opts.result || '*';
+    const tags = [
+      ['White', opts.white || ''],
+      ['Black', opts.black || ''],
+      ['Event', opts.event || ''],
+      ['Site', opts.site || ''],
+      ['Round', opts.round || ''],
+      ['Date', opts.date || ''],
+      ['Result', result],
+      ['GameType', V.gameType],
+      ['Setup', '1'],
+      ['FEN', toFEN(start) + '.'],
+    ];
+    const lines = tags.map(([k, v]) => '[' + k + ' "' + String(v).replace(/"/g, "'") + '"]');
+    let body = auroraMovetext(opts.moves || [], start.turn, 1);
+    if (opts.comment) {
+      body = auroraComment(opts.comment) + (body ? ' ' + body : '');
+    }
+    body = (body ? body + ' ' : '') + result;
+    return (lines.join('\n') + '\n\n' + wrap(body, 75) + '\n\n').replace(/\n/g, '\r\n');
+  }
+
   return {
+    toAuroraPDN, auroraMovetext,
     variant: V.id, size: N, FILES, DARK, sq, parseSq, isDark, colorOf, isKing,
     initialPosition, emptyPosition, clonePos,
     generateMoves, applyMove, notation, findMove, playMoves,
@@ -1035,7 +1178,33 @@
   const api = makeEngine(VARIANTS.ru);
   api.intl = makeEngine(VARIANTS.intl);
   api.ru = api;
-  api.forVariant = (id) => (id === 'intl' ? api.intl : api);
+  api.br = makeEngine(VARIANTS.br);
+  api.forVariant = (id) => (id === 'intl' ? api.intl : (id === 'br' ? api.br : api));
+
+  // Windows-1251 bytes (Aurora Borealis reads PDN files in this encoding).
+  // Characters outside the code page become "?".
+  const CP1251_EXTRA = {
+    'Ё': 0xA8, 'ё': 0xB8, 'Є': 0xAA, 'є': 0xBA, 'І': 0xB2, 'і': 0xB3, 'Ї': 0xAF, 'ї': 0xBF,
+    'Ґ': 0xA5, 'ґ': 0xB4, '№': 0xB9, '«': 0xAB, '»': 0xBB, '–': 0x96, '—': 0x97, '…': 0x85,
+    '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, ' ': 0xA0,
+  };
+  api.encodeCp1251 = (text) => {
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const code = text.charCodeAt(i);
+      if (code < 0x80) {
+        bytes[i] = code;
+      } else if (code >= 0x410 && code <= 0x44F) {
+        bytes[i] = code - 0x410 + 0xC0;
+      } else if (CP1251_EXTRA[ch] !== undefined) {
+        bytes[i] = CP1251_EXTRA[ch];
+      } else {
+        bytes[i] = 0x3F;
+      }
+    }
+    return bytes;
+  };
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;

@@ -267,4 +267,89 @@ test('10x10: game record and PDN', () => {
   assert.ok(pdn.includes('[FEN "W:W32:B19"]'));
 });
 
+// Expected strings below are copied from files saved by Aurora Borealis 3.6.
+test('Aurora PDN: variation on a black move has no move number', () => {
+  const line = (t) => t.split(' ');
+  const moves = [
+    'c3-d4',
+    { n: 'g1:f2:a3', vars: [line('g1xf8 a5-b6 f8xa3 c1-b2 a3xe7 d8xg5 h6xh2 b6-g1')] },
+    'c1-d2', 'a3xf8', 'd8-e7', 'f8xh4', 'a5-d8', 'h4xe7', 'd8xg5',
+  ];
+  const text = R.auroraMovetext(moves, 'w', 1);
+  assert.strictEqual(text, '1. c3-d4 g1xa3 ( g1xf8 2. a5-b6 f8xa3 3. c1-b2 a3xe7 4. d8xg5 h6xh2 5. b6-g1 ) '
+    + '2. c1-d2 a3xf8 3. d8-e7 f8xh4 4. a5-d8 h4xe7 5. d8xg5');
+});
+
+test('Aurora PDN: variation on a white move, nested variation, comment', () => {
+  const moves = [
+    'f6-g7', 'h4xb6',
+    { n: 'g7-f8', vars: [['f4-e5', 'a3xc5', 'g7-f8']] },
+    'a3xc5', 'f4-e5',
+  ];
+  assert.strictEqual(R.auroraMovetext(moves, 'w', 1),
+    '1. f6-g7 h4xb6 2. g7-f8 ( 2. f4-e5 a3xc5 3. g7-f8 ) a3xc5 3. f4-e5');
+  const nested = [
+    'd6-b4',
+    { n: 'c3xc7', vars: [['f4xd6', 'h2xb8', { n: 'c3xc7', vars: [['e1xg3', 'h4xf2']] }, 'b8xh6']] },
+    { n: 'e7-d6', vars: [[{ n: 'a7-b6', comment: 'дв.' }]] },
+  ];
+  assert.strictEqual(R.auroraMovetext(nested, 'w', 1),
+    '1. d6-b4 c3xc7 ( f4xd6 2. h2xb8 c3xc7 ( e1xg3 3. h4xf2 ) 3. b8xh6 ) 2. e7-d6 ( { дв. } 2. a7-b6 )');
+});
+
+test('Aurora PDN: tags, FEN with trailing dot, CRLF, result', () => {
+  const pdn = R.toAuroraPDN({
+    start: R.fromFEN('W:Wc1,g1,b2,f2,d4,h4,b6:Bg3,b4,d6,f6,h6,b8,h8'),
+    moves: ['b2-a3', 'g3:f2:e1'], result: '2-0',
+    white: 'Шклудов П.', event: 'Планета Петр Шклудов 2022', date: '2022.8.24',
+  });
+  const lines = pdn.split('\r\n');
+  assert.deepStrictEqual(lines.slice(0, 12), [
+    '[White "Шклудов П."]', '[Black ""]', '[Event "Планета Петр Шклудов 2022"]', '[Site ""]', '[Round ""]',
+    '[Date "2022.8.24"]', '[Result "1-0"]', '[GameType "25"]', '[Setup "1"]',
+    '[FEN "W:Wc1,g1,b2,f2,d4,h4,b6:Bg3,b4,d6,f6,h6,b8,h8."]', '', '1. b2-a3 g3xe1 1-0',
+  ]);
+  assert.ok(!/[^\r]\n/.test(pdn));
+  assert.ok(pdn.split('\r\n').every((l) => l.length <= 75));
+});
+
+test('Windows-1251 encoding', () => {
+  assert.deepStrictEqual(Array.from(R.encodeCp1251('Шклудов П. і№x')),
+    [0xD8, 0xEA, 0xEB, 0xF3, 0xE4, 0xEE, 0xE2, 0x20, 0xCF, 0x2E, 0x20, 0xB3, 0xB9, 0x78]);
+});
+
+test('problem notation: two markers on one move and numbered markers', () => {
+  const p = R.parseProblem('c3(d4 BC), e5(f6 A1), g7+ B(h6), d4+ C(f6), g5+ A1(g1), h2+');
+  assert.deepStrictEqual(Object.keys(p.vars), ['B', 'C', 'A1']);
+  assert.strictEqual(p.main[1].marker, 'BC');
+  assert.strictEqual(p.main[3].marker, 'A1');
+  assert.strictEqual(p.vars.A1[0].sq, 'g1');
+  const found = R.findSolutions('c3(d4 BC), e5(f6), g5+\nB(h6), d4, g5+ C(f6), fg5(e5), g5+\nтекст');
+  assert.strictEqual(found.length, 1);
+  assert.ok(found[0].endsWith('g5+'));
+});
+
+test('problem notation: skipped reply that is not forced is found by the continuation', () => {
+  // after c3 d2:b4, b8 f4:d2, c1:e3 black takes h2:f4:d2 or h6:f4:d2 - the author wrote neither
+  const start = R.fromFEN('W:Wc1,b2,a3,e3,g3,g5,a7:Bd2,h2,f4,c5,e5,d6,h6,h8');
+  const p = R.playProblem(start, 'c3, b8, e3, a7, g7, c1+');
+  assert.strictEqual(p.error, null);
+  assert.ok(p.moves.some((m) => m.inferred));
+});
+
+test('problem notation: path files before the square, lowercase marker', () => {
+  const tk = R.parseProblem('hdg5(c3), a7(b6 a), c7+ A(g3), h2+');
+  assert.strictEqual(tk.main[0].from, 'h');
+  assert.deepStrictEqual(tk.main[0].via, ['d']);
+  assert.strictEqual(tk.main[3].marker, 'A');
+  assert.deepStrictEqual(Object.keys(tk.vars), ['A']);
+});
+
+test('problem notation: king capture with two stopping squares is one move', () => {
+  // f8 takes e7 and b4, ending on a3, via d6 or via c5 - same pieces, same square
+  const start = R.fromFEN('W:WKf8,h2:Be7,b4,h8');
+  const p = R.playProblem(start, 'a3(g7), g3+');
+  assert.strictEqual(p.error, null, JSON.stringify(p.error));
+});
+
 console.log('\n' + passed + ' passed');

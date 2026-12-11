@@ -1,0 +1,38 @@
+# Telegram bot: every 10 minutes look for new PDFs in the chat, convert them, send zip + report back.
+# Secrets (Settings -> Secrets and variables -> Actions): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALLOWED_USER_IDS.
+# This repository is public, so the logs are too: tools/bot.js prints only counts, never names.
+name: bot
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is a PDF waiting?
+        id: has
+        run: node tools/bot.js has
+      - name: Install poppler
+        if: steps.has.outputs.has == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils zip
+      - name: Convert and send
+        if: steps.has.outputs.has == 'true'
+        env:
+          CHECKERS_ROOT: ${{ runner.temp }}
+        run: node tools/bot.js run

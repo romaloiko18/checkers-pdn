@@ -1,67 +1,54 @@
 #!/usr/bin/env node
-// Telegram bot for the PDF -> .pdn pipeline. One run = one poll (launchd calls it on a schedule).
-//   node tools/bot.js peek           — show what the bot sees, change nothing, send nothing
-//   node tools/bot.js run            — new PDFs from the chat: check, convert, send the zip back, then draft review
-//   node tools/bot.js check <pdf>    — only the pre-check of one file
-//   node tools/bot.js review <dir>   — only the Claude draft step for an already processed batch folder
-// Secrets live outside the repo: ~/Desktop/checkers/.env (or CHECKERS_ENV).
-// Non-secret settings: ~/Desktop/checkers/bot-config.json { "ownerId": "...", "allowedUserIds": ["..."] }.
+// Telegram bot for the PDF -> .pdn pipeline. One run = one poll; GitHub Actions calls it on a schedule
+// (.github/workflows/bot.yml). Nothing is kept between runs: Telegram itself remembers which messages
+// were already taken, and the PDFs, zips and reports stay in the chat.
+//   node tools/bot.js peek          — show what the bot sees, change nothing, send nothing
+//   node tools/bot.js has           — is there a PDF waiting? (for the workflow: has=true|false)
+//   node tools/bot.js run           — new PDFs from the chat: check, convert, send zip + report back
+//   node tools/bot.js check <pdf>   — only the pre-check of one file
+// Settings come from the environment (GitHub secrets) or, on a laptop, from ~/Desktop/checkers/.env:
+//   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALLOWED_USER_IDS (comma separated; empty = anyone in the chat).
+// Logs must stay free of file names, people's names and ids: on GitHub they are public.
 'use strict';
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const reportTools = require('./report.js');
 
-const ROOT = path.join(os.homedir(), 'Desktop', 'checkers');
 const SCRIPTS = path.join(__dirname, '..');
-const ENV_FILE = process.env.CHECKERS_ENV || path.join(ROOT, '.env');
-const CONFIG_FILE = path.join(ROOT, 'bot-config.json');
-const STATE_FILE = path.join(ROOT, '.bot-state.json');
-const LOCK_DIR = path.join(ROOT, '.bot-lock');
+const WORK_ROOT = process.env.CHECKERS_ROOT || path.join(os.homedir(), 'Desktop', 'checkers');
+const ENV_FILE = process.env.CHECKERS_ENV || path.join(os.homedir(), 'Desktop', 'checkers', '.env');
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 const MAX_PAGES = 500;
 const CELL_PX = 23;
 const BOARD_SIZES = [8, 10];
-const STALE_LOCK_MS = 2 * 60 * 60 * 1000;
-const REVIEW_TIMEOUT_MS = 40 * 60 * 1000;
 const SOURCE = 'planeta';
-const YES_RE = /^\s*(ок|ok|так|да|\+)\s*[.!]*\s*$/i;
-const NO_RE = /^\s*(ні|нет|no|-)\s*[.!]*\s*$/i;
+const KEYS = ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'ALLOWED_USER_IDS'];
 
-if (process.env.CHECKERS_BOT_DISABLED) {
-  console.log('bot is disabled in this environment');
-  process.exit(0);
-}
-
-function loadEnv(file) {
-  const env = {};
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*)\s*$/);
-    if (m) {
-      env[m[1]] = m[2];
+function loadSettings() {
+  const settings = {};
+  if (fs.existsSync(ENV_FILE)) {
+    for (const line of fs.readFileSync(ENV_FILE, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*)\s*$/);
+      if (m) {
+        settings[m[1]] = m[2];
+      }
     }
   }
-  return env;
-}
-
-function readJson(file, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (e) {
-    return fallback;
+  for (const key of KEYS) {
+    if (process.env[key]) {
+      settings[key] = process.env[key];
+    }
   }
+  return settings;
 }
 
-const env = loadEnv(ENV_FILE);
-const config = readJson(CONFIG_FILE, {});
-const TOKEN = env.TELEGRAM_BOT_TOKEN;
-const CHAT_ID = String(env.TELEGRAM_CHAT_ID || '');
-const envAllowed = (env.ALLOWED_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
-const ALLOWED = envAllowed.length > 0 ? envAllowed : (config.allowedUserIds || []).map(String);
-const OWNER_ID = String(env.OWNER_USER_ID || config.ownerId || '');
+const settings = loadSettings();
+const TOKEN = settings.TELEGRAM_BOT_TOKEN || '';
+const CHAT_ID = String(settings.TELEGRAM_CHAT_ID || '');
+const ALLOWED = (settings.ALLOWED_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const API = 'https://api.telegram.org/bot' + TOKEN + '/';
 
 // ---------- Telegram ----------
@@ -93,13 +80,13 @@ async function call(method, params) {
   return json.result;
 }
 
-function say(chatId, text) {
-  return call('sendMessage', { chat_id: chatId, text: text.slice(0, 4000) });
+function say(text) {
+  return call('sendMessage', { chat_id: CHAT_ID, text: text.slice(0, 4000) });
 }
 
-async function sendFile(chatId, file, caption) {
+async function sendFile(file, caption) {
   const form = new FormData();
-  form.append('chat_id', chatId);
+  form.append('chat_id', CHAT_ID);
   form.append('caption', caption.slice(0, 1000));
   form.append('document', new Blob([fs.readFileSync(file)]), path.basename(file));
   const res = await request(API + 'sendDocument', { method: 'POST', body: form });
@@ -118,39 +105,41 @@ async function download(fileId, dest) {
   fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
 }
 
-// ---------- state ----------
-
-function readState() {
-  const state = readJson(STATE_FILE, {});
-  return { offset: state.offset || 0, seen: state.seen || {}, pending: state.pending || [] };
+// Messages not yet taken. Telegram keeps them until confirm() is called (about a day at most).
+function waiting() {
+  return call('getUpdates', { timeout: 0, allowed_updates: ['message', 'channel_post'] });
 }
 
-function writeState(state) {
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 1));
+// Tells Telegram that everything up to this update is handled, so the next run will not see it again.
+function confirm(updates) {
+  const next = updates[updates.length - 1].update_id + 1;
+  return call('getUpdates', { offset: next, limit: 1, timeout: 0, allowed_updates: ['message', 'channel_post'] });
+}
+
+function wanted(u) {
+  const m = u.message || u.channel_post;
+  const inChat = m && String(m.chat.id) === CHAT_ID;
+  const fromAllowed = m && (ALLOWED.length === 0 || (m.from && ALLOWED.includes(String(m.from.id))));
+  const isPdf = m && m.document && /\.pdf$/i.test(m.document.file_name || '');
+  return inChat && fromAllowed && isPdf ? m.document : null;
 }
 
 function safeName(name) {
   return path.basename(name).replace(/[^\p{L}\p{N}._ ()-]+/gu, '_');
 }
 
-function localStamp() {
-  const now = new Date();
-  return new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace(/[T:]/g, '-');
+function cleanError(e) {
+  return String((e && e.message) || e).split(TOKEN).join('<token>').split('\n')[0].slice(0, 300);
 }
 
 // ---------- pre-check of a PDF ----------
 
 // Looks at the file before anything parses it: is it a real, readable PDF of the format we know?
-function checkPdf(file, seen) {
+function checkPdf(file) {
   const data = fs.readFileSync(file);
-  const hash = crypto.createHash('sha256').update(data).digest('hex');
-  const result = { ok: false, hash, pages: 0, diagrams: 0, reason: '' };
+  const result = { ok: false, pages: 0, diagrams: 0, reason: '' };
   if (data.length === 0 || data.subarray(0, 5).toString('latin1') !== '%PDF-') {
     result.reason = 'це не PDF (файл починається не з %PDF)';
-    return result;
-  }
-  if (seen && seen[hash]) {
-    result.reason = 'цей самий файл уже оброблено ' + seen[hash];
     return result;
   }
   let info;
@@ -198,189 +187,150 @@ function checkPdf(file, seen) {
   return result;
 }
 
-// ---------- conversion ----------
+// ---------- conversion and report ----------
 
-function convert(scripts, dir, outName) {
-  const out = path.join(dir, outName);
-  execFileSync('node', [path.join(scripts, 'tools', 'batch.js'), '--source', SOURCE, '--in', path.join(dir, 'input'),
-    '--out', out, '--work', path.join(dir, 'work')], { cwd: scripts, stdio: 'pipe' });
+function convert(dir) {
+  const out = path.join(dir, 'output');
+  execFileSync('node', [path.join(SCRIPTS, 'tools', 'batch.js'), '--source', SOURCE, '--in', path.join(dir, 'input'),
+    '--out', out, '--work', path.join(dir, 'work')], { cwd: SCRIPTS, stdio: 'pipe' });
   const zip = fs.readdirSync(out).find((f) => f.endsWith('.zip'));
   if (!zip) {
     throw new Error('batch.js made no zip');
   }
   const base = zip.replace(/\.zip$/, '');
-  const verify = execFileSync('node', [path.join(scripts, 'tools', 'verify.js'), path.join(out, base, 'pdn')],
-    { cwd: scripts, encoding: 'utf8' }).trim().split('\n').pop();
-  const reportFile = path.join(out, base, 'meta', 'report.json');
-  const counts = reportTools.totals(reportTools.load(reportFile));
-  return { zip: path.join(out, zip), reportFile, clean: /проблем 0\s*$/.test(verify), total: counts.total, ok: counts.ok };
+  const verify = execFileSync('node', [path.join(SCRIPTS, 'tools', 'verify.js'), path.join(out, base, 'pdn')],
+    { cwd: SCRIPTS, encoding: 'utf8' }).trim().split('\n').pop();
+  const report = reportTools.load(path.join(out, base, 'meta', 'report.json'));
+  const counts = reportTools.totals(report);
+  return { zip: path.join(out, zip), report, verify, clean: /проблем 0\s*$/.test(verify), total: counts.total, ok: counts.ok };
 }
 
-// ---------- Claude draft step ----------
-
-function claudeBinary() {
-  const candidates = [process.env.CLAUDE_BIN, path.join(os.homedir(), '.local', 'bin', 'claude'), '/opt/homebrew/bin/claude'];
-  return candidates.find((c) => c && fs.existsSync(c));
+function rejectionKind(item, acceptedTexts) {
+  const notes = item.notes.join('; ');
+  if (item.status === 'notation') {
+    return 'взяття можливе двома маршрутами';
+  }
+  if (item.status === 'board') {
+    return 'діаграму не вдалося прочитати впевнено';
+  }
+  if (item.status === 'fail') {
+    return 'у пості немає розв’язку до цієї діаграми';
+  }
+  if (acceptedTexts.has(item.source)) {
+    return 'окремого тексту розв’язку немає';
+  }
+  if (/немає фіналу|лише один/.test(notes)) {
+    return 'розв’язок без кінця';
+  }
+  if (/не єдиний/.test(notes)) {
+    return 'пропущений хід, який не відновити однозначно';
+  }
+  if (/неоднозначний/.test(notes)) {
+    return 'неоднозначний хід';
+  }
+  if (/неможливий/.test(notes)) {
+    return 'хід із тексту неможливий на цій діаграмі';
+  }
+  return 'інше';
 }
 
-// Claude works on a separate copy of the code (git worktree on its own branch), never on the live parser.
-// Returns { improved, zip, ok, total, gained, branch, summary } or { improved: false, why }.
-function draftReview(dir, first) {
-  const bin = claudeBinary();
-  if (!bin) {
-    return { improved: false, why: 'claude CLI not found' };
-  }
-  const stamp = path.basename(dir);
-  const branch = 'draft/' + stamp;
-  const draft = path.join(dir, 'draft');
-  if (!fs.existsSync(draft)) {
-    execFileSync('git', ['worktree', 'add', '-q', '-b', branch, draft, 'HEAD'], { cwd: SCRIPTS, stdio: 'pipe' });
-  }
-  const prompt = fs.readFileSync(path.join(SCRIPTS, 'tools', 'review-prompt.md'), 'utf8')
-    .split('{{DIR}}').join(dir).split('{{REPORT}}').join(first.reportFile);
-  const allowed = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash(node tools/report.js:*)', 'Bash(node tools/batch.js:*)',
-    'Bash(node tools/verify.js:*)', 'Bash(node tools/audit.js:*)', 'Bash(node rules.test.js:*)'];
-  try {
-    const log = execFileSync(bin, ['-p', prompt, '--add-dir', dir, '--permission-mode', 'acceptEdits', '--allowedTools', ...allowed], {
-      cwd: draft, encoding: 'utf8', timeout: REVIEW_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
-      env: Object.assign({}, process.env, { CHECKERS_BOT_DISABLED: '1' }),
-    });
-    fs.writeFileSync(path.join(dir, 'draft-claude.log'), log);
-  } catch (e) {
-    fs.writeFileSync(path.join(dir, 'draft-claude.log'), String(e.stdout || '') + '\n' + String(e.stderr || e.message));
-    return { improved: false, why: 'Claude step failed or timed out' };
-  }
-  // Do not trust the draft's own word: rebuild and check here.
-  try {
-    execFileSync('node', ['rules.test.js'], { cwd: draft, stdio: 'pipe' });
-  } catch (e) {
-    return { improved: false, why: 'tests fail on the draft' };
-  }
-  const second = convert(draft, dir, 'output-draft');
-  const diff = reportTools.compare(reportTools.load(first.reportFile), reportTools.load(second.reportFile));
-  if (!second.clean) {
-    return { improved: false, why: 'verify found problems in the draft' };
-  }
-  if (diff.lost.length > 0) {
-    return { improved: false, why: 'draft loses positions: ' + diff.lost.map((x) => x.id).join(', ') };
-  }
-  if (diff.gained.length === 0 && diff.changed.length === 0) {
-    return { improved: false, why: 'nothing gained' };
-  }
-  execFileSync('git', ['add', '-A'], { cwd: draft, stdio: 'pipe' });
-  execFileSync('git', ['commit', '-q', '-m', 'Draft: parser changes for ' + stamp], { cwd: draft, stdio: 'pipe' });
-  let summary = '';
-  try {
-    summary = fs.readFileSync(path.join(dir, 'draft-summary.md'), 'utf8');
-  } catch (e) {
-    summary = '';
-  }
-  return { improved: true, zip: second.zip, ok: second.ok, total: second.total, branch, summary,
-    gained: diff.gained.map((x) => x.id), changed: diff.changed.map((x) => x.id) };
+const WARNING_KINDS = [
+  [/іншого автора/, 'схоже, задача іншого автора (у файлі автор теми)'],
+  [/автора взято з речення/, 'автора взято з речення — перевірити прізвище'],
+  [/лише рік|без дати/, 'дата неповна (лише рік або дата поста)'],
+  [/дуже короткий/, 'дуже короткий розв’язок'],
+  [/кілька розв|програється і на/, 'розв’язок підходить до кількох діаграм'],
+  [/ПРОЧИТАНО ІНАКШЕ/, 'запис автора прочитано інакше'],
+  [/варіант/, 'частину варіантів не записано'],
+  [/не уточнив хід/, 'автор не уточнив хід — узято той, з яким решта програється'],
+  [/інший вид шашок/, 'у пості згадано інший вид шашок'],
+  [/окремого тексту/, 'розв’язок спільний з іншою діаграмою поста'],
+  [/такої шашки немає/, 'у тексті названо шашку, якої немає — узято єдиний можливий хід'],
+];
+
+function warningKind(text) {
+  const found = WARNING_KINDS.find((pair) => pair[0].test(text));
+  return found ? found[1] : 'інше';
 }
 
-async function reviewAndReport(dir, first, state) {
-  const draft = draftReview(dir, first);
-  if (!OWNER_ID) {
-    console.log('draft: ' + JSON.stringify(draft).slice(0, 500) + ' (no ownerId — nothing sent)');
-    return;
-  }
-  try {
-    if (!draft.improved) {
-      await say(OWNER_ID, 'Чернетка для ' + path.basename(dir) + ': покращити не вдалося (' + draft.why + '). У групі лишився перший результат: ' + first.ok + ' з ' + first.total + '.');
-      return;
+function groupLines(groups) {
+  return Object.keys(groups)
+    .sort((a, b) => groups[b].length - groups[a].length)
+    .map((kind) => '  • ' + kind + ' — ' + groups[kind].length + ': №' + groups[kind].join(', '));
+}
+
+// Full plain-text report for the chat: what went into the files, what did not and why, what to look at.
+function buildReport(result) {
+  const lines = [];
+  for (const run of result.report) {
+    const accepted = run.items.filter((i) => i.status === 'ok');
+    const acceptedTexts = new Set(accepted.map((i) => i.source));
+    const rejected = {};
+    const warnings = {};
+    for (const item of run.items) {
+      if (item.status !== 'ok') {
+        const kind = rejectionKind(item, acceptedTexts);
+        rejected[kind] = (rejected[kind] || []).concat(item.k);
+        continue;
+      }
+      for (const kind of new Set(item.review.map(warningKind))) {
+        warnings[kind] = (warnings[kind] || []).concat(item.k);
+      }
     }
-    const lines = ['Чернетка для ' + path.basename(dir) + ': ' + draft.ok + ' з ' + draft.total + ' (було ' + first.ok + ').'];
-    if (draft.gained.length > 0) {
-      lines.push('Додано: ' + draft.gained.join(', ') + '.');
+    const flagged = accepted.filter((i) => i.review.length > 0).length;
+    lines.push('Звіт: ' + path.basename(run.out));
+    lines.push('У файлі: ' + accepted.length + ' з ' + run.items.length + ' діаграм.');
+    if (accepted.length < run.items.length) {
+      lines.push('Не увійшли — ' + (run.items.length - accepted.length) + ':');
+      lines.push(...groupLines(rejected));
     }
-    if (draft.changed.length > 0) {
-      lines.push('Змінено: ' + draft.changed.join(', ') + '.');
+    if (flagged > 0) {
+      lines.push('Варто глянути — ' + flagged + ':');
+      lines.push(...groupLines(warnings));
     }
-    lines.push('Напиши «ок» — надішлю в групу і прийму зміни парсера. «ні» — відкину.');
-    await sendFile(OWNER_ID, draft.zip, lines.join('\n'));
-    if (draft.summary) {
-      await say(OWNER_ID, draft.summary);
+    lines.push('');
+  }
+  lines.push('Перевірка ходів: ' + result.verify.replace(/^Разом:\s*/, ''));
+  lines.push('Номери — це номери діаграм у meta/review.html.');
+  return lines.join('\n');
+}
+
+// Telegram takes at most 4096 characters per message: split the report at empty lines.
+function chunks(text, limit) {
+  const parts = [];
+  let current = '';
+  for (const block of text.split('\n\n')) {
+    const joined = current ? current + '\n\n' + block : block;
+    if (joined.length > limit && current) {
+      parts.push(current);
+      current = block;
+    } else {
+      current = joined;
     }
-    state.pending.push({ dir, zip: draft.zip, branch: draft.branch, ok: draft.ok, total: draft.total, before: first.ok });
-    writeState(state);
-  } catch (e) {
-    console.error('could not reach the owner privately: ' + e.message);
-    await say(CHAT_ID, 'Є покращена чернетка, але я не можу написати Роману в особисті — Романе, напиши мені /start.');
   }
-}
-
-// Owner's private "ок" / "ні" to the oldest waiting draft.
-async function handleOwnerReply(text, state) {
-  const item = state.pending[0];
-  const isYes = YES_RE.test(text);
-  const isNo = NO_RE.test(text);
-  if (!item || (!isYes && !isNo)) {
-    return;
+  if (current) {
+    parts.push(current);
   }
-  state.pending.shift();
-  writeState(state);
-  if (isNo) {
-    await say(OWNER_ID, 'Відкинув. Гілка ' + item.branch + ' лишилась, якщо захочеш глянути.');
-    return;
-  }
-  await sendFile(CHAT_ID, item.zip, 'Оновлений результат: ' + item.ok + ' позицій з ' + item.total + ' (було ' + item.before + ').');
-  let merged = true;
-  try {
-    execFileSync('git', ['merge', '-q', '--ff-only', item.branch], { cwd: SCRIPTS, stdio: 'pipe' });
-  } catch (e) {
-    merged = false;
-  }
-  await say(OWNER_ID, 'Надіслав у групу. ' + (merged
-    ? 'Зміни парсера прийнято локально (без push).'
-    : 'Зміни парсера автоматично не злились — гілка ' + item.branch + ', злий вручну.'));
+  return parts;
 }
 
-// ---------- main poll ----------
-
-function describe(u) {
-  const m = u.message || u.channel_post || {};
-  const from = m.from ? m.from.id + ' ' + (m.from.first_name || '') : '-';
-  const doc = m.document ? m.document.file_name + ' (' + m.document.file_size + ' B)' : (m.text ? 'text' : 'other');
-  return u.update_id + ' | chat ' + (m.chat ? m.chat.id + ' ' + m.chat.type : '-') + ' | from ' + from + ' | ' + doc;
-}
-
-function wanted(u) {
-  const m = u.message || u.channel_post;
-  const inChat = m && String(m.chat.id) === CHAT_ID;
-  const fromAllowed = m && (ALLOWED.length === 0 || (m.from && ALLOWED.includes(String(m.from.id))));
-  const isPdf = m && m.document && /\.pdf$/i.test(m.document.file_name || '');
-  return inChat && fromAllowed && isPdf ? m.document : null;
-}
-
-function ownerText(u) {
-  const m = u.message;
-  const isOwnerPrivate = m && OWNER_ID && m.chat.type === 'private' && String(m.from.id) === OWNER_ID;
-  return isOwnerPrivate && m.text ? m.text : null;
-}
+// ---------- modes ----------
 
 async function run() {
-  const state = readState();
-  const updates = await call('getUpdates', { offset: state.offset, timeout: 0, allowed_updates: ['message', 'channel_post'] });
-  if (updates.length === 0) {
-    return;
-  }
-  state.offset = updates[updates.length - 1].update_id + 1;
-  for (const u of updates) {
-    const text = ownerText(u);
-    if (text) {
-      await handleOwnerReply(text, state);
-    }
-  }
+  const updates = await waiting();
   const docs = updates.map(wanted).filter(Boolean);
-  if (docs.length === 0) {
-    writeState(state);
+  if (updates.length === 0) {
+    console.log('nothing new');
     return;
   }
-  const dir = path.join(ROOT, 'tg-' + localStamp());
-  const inbox = path.join(dir, 'inbox');
-  fs.mkdirSync(inbox, { recursive: true });
-  fs.mkdirSync(path.join(dir, 'input'), { recursive: true });
+  if (docs.length === 0) {
+    await confirm(updates);
+    console.log('messages: ' + updates.length + ', PDFs: 0');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(WORK_ROOT, 'tg-'));
+  fs.mkdirSync(path.join(dir, 'inbox'));
+  fs.mkdirSync(path.join(dir, 'input'));
   const accepted = [];
   const refused = [];
   for (const doc of docs) {
@@ -389,109 +339,106 @@ async function run() {
       continue;
     }
     const name = safeName(doc.file_name);
-    await download(doc.file_id, path.join(inbox, name));
-    const check = checkPdf(path.join(inbox, name), state.seen);
+    await download(doc.file_id, path.join(dir, 'inbox', name));
+    const check = checkPdf(path.join(dir, 'inbox', name));
     if (!check.ok) {
       refused.push('«' + doc.file_name + '» — ' + check.reason);
       continue;
     }
-    fs.renameSync(path.join(inbox, name), path.join(dir, 'input', name));
-    state.seen[check.hash] = new Date().toISOString().slice(0, 10);
+    fs.renameSync(path.join(dir, 'inbox', name), path.join(dir, 'input', name));
     accepted.push('«' + doc.file_name + '» (' + check.diagrams + ' діаграм)');
   }
-  // Files are on disk: save the offset now so a failed conversion is not re-downloaded forever.
-  writeState(state);
+  // Files are on disk: confirm now, so a file that breaks the conversion is not taken again every run.
+  await confirm(updates);
+  console.log('PDFs: ' + docs.length + ', accepted: ' + accepted.length + ', refused: ' + refused.length);
   const lines = [];
   if (accepted.length > 0) {
     lines.push('Прийняв: ' + accepted.join(', ') + '. Обробляю.');
   }
   if (refused.length > 0) {
-    lines.push('Не беру: ' + refused.join('; ') + '. Роман подивиться.');
+    lines.push('Не беру: ' + refused.join('; ') + '.');
   }
-  await say(CHAT_ID, lines.join('\n'));
+  await say(lines.join('\n'));
   if (accepted.length === 0) {
     return;
   }
-  let first;
+  let stage = 'конвертація';
   try {
-    first = convert(SCRIPTS, dir, 'output');
-    if (!first.clean || first.ok === 0) {
-      await say(CHAT_ID, 'Не вийшло: ' + (first.ok === 0 ? 'жодної позиції не розпізнано' : 'перевірка знайшла помилки') + '. Роман подивиться.');
+    const result = convert(dir);
+    console.log('positions: ' + result.ok + ' of ' + result.total + ', verify clean: ' + result.clean);
+    if (!result.clean || result.ok === 0) {
+      const why = result.ok === 0 ? 'жодної позиції не розпізнано' : 'перевірка ходів знайшла помилки (' + result.verify + ')';
+      await say('Не вийшло: ' + why + '. Файли не надсилаю.');
+      process.exitCode = 1;
       return;
     }
-    await sendFile(CHAT_ID, first.zip, 'Готово: ' + first.ok + ' позицій з ' + first.total + '. Решта — у звіті meta/review.html з причинами.');
+    stage = 'відправка';
+    await sendFile(result.zip, 'Готово: ' + result.ok + ' позицій з ' + result.total + '.');
+    for (const part of chunks(buildReport(result), 3500)) {
+      await say(part);
+    }
   } catch (e) {
-    console.error(e);
-    await say(CHAT_ID, 'Не вийшло обробити файл. Роман подивиться.');
-    return;
-  }
-  if (first.ok < first.total) {
-    await reviewAndReport(dir, first, state);
+    console.error('failed at stage: ' + (stage === 'конвертація' ? 'convert' : 'send'));
+    process.exitCode = 1;
+    await say('Не вийшло, етап «' + stage + '»: ' + cleanError(e));
   }
 }
 
+// For the workflow: heavy setup (poppler) is needed only when a PDF is waiting.
+async function has() {
+  const updates = await waiting();
+  const pdfs = updates.map(wanted).filter(Boolean).length;
+  if (updates.length > 0 && pdfs === 0) {
+    await confirm(updates);
+  }
+  console.log('PDFs waiting: ' + pdfs);
+  if (process.env.GITHUB_OUTPUT) {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, 'has=' + (pdfs > 0) + '\n');
+  }
+}
+
+// Laptop only: prints names and ids, never run it on GitHub.
 async function peek() {
   const me = await call('getMe');
   console.log('bot: @' + me.username + ' | sees all group messages: ' + me.can_read_all_group_messages);
-  const state = readState();
-  const updates = await call('getUpdates', { offset: state.offset, timeout: 0, allowed_updates: ['message', 'channel_post'] });
-  console.log('updates waiting: ' + updates.length + ' | chat: ' + CHAT_ID + ' | owner: ' + (OWNER_ID || '-') + ' | allowed: ' + (ALLOWED.join(',') || 'anyone') + ' | drafts waiting: ' + state.pending.length);
+  const updates = await waiting();
+  console.log('updates waiting: ' + updates.length + ' | chat: ' + CHAT_ID + ' | allowed: ' + (ALLOWED.join(',') || 'anyone'));
   for (const u of updates) {
-    console.log(describe(u) + (wanted(u) ? '  <- PDF to process' : ''));
-  }
-}
-
-function takeLock() {
-  try {
-    const age = Date.now() - fs.statSync(LOCK_DIR).mtimeMs;
-    if (age > STALE_LOCK_MS) {
-      fs.rmdirSync(LOCK_DIR);
-    }
-  } catch (e) {
-    // no lock yet
-  }
-  try {
-    fs.mkdirSync(LOCK_DIR);
-    return true;
-  } catch (e) {
-    return false;
+    const m = u.message || u.channel_post || {};
+    const from = m.from ? m.from.id + ' ' + (m.from.first_name || '') : '-';
+    const what = m.document ? m.document.file_name + ' (' + m.document.file_size + ' B)' : (m.text ? 'text' : 'other');
+    console.log(u.update_id + ' | chat ' + (m.chat ? m.chat.id : '-') + ' | from ' + from + ' | ' + what + (wanted(u) ? '  <- PDF to process' : ''));
   }
 }
 
 async function main() {
   const mode = process.argv[2];
   const arg = process.argv[3];
-  if (mode === 'peek') {
-    await peek();
-    return;
-  }
   if (mode === 'check' && arg) {
-    console.log(JSON.stringify(checkPdf(arg, readState().seen)));
+    console.log(JSON.stringify(checkPdf(arg)));
     return;
   }
-  const isReview = mode === 'review' && arg;
-  if (mode !== 'run' && !isReview) {
-    console.log('usage: node tools/bot.js peek | run | check <pdf> | review <batch folder>');
+  if (!TOKEN || !CHAT_ID) {
+    // Not an error: the schedule may start before the secrets are added.
+    console.log('TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not set — nothing to do');
     return;
   }
-  if (!takeLock()) {
-    console.log('another run is in progress');
-    return;
-  }
-  try {
-    if (isReview) {
-      const dir = path.resolve(arg);
-      const first = convert(SCRIPTS, dir, 'output');
-      await reviewAndReport(dir, first, readState());
-    } else {
-      await run();
-    }
-  } finally {
-    fs.rmdirSync(LOCK_DIR);
+  if (mode === 'peek' && !process.env.GITHUB_ACTIONS) {
+    await peek();
+  } else if (mode === 'has') {
+    await has();
+  } else if (mode === 'run') {
+    await run();
+  } else {
+    console.log('usage: node tools/bot.js peek | has | run | check <pdf>');
   }
 }
 
-main().catch((e) => {
-  console.error(String(e.message || e).split(TOKEN).join('<token>'));
-  process.exit(1);
-});
+module.exports = { buildReport, checkPdf, chunks };
+
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(cleanError(e));
+    process.exit(1);
+  });
+}

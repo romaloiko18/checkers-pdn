@@ -325,6 +325,22 @@ function cleanText(text) {
     .replace(/([a-h][1-8][!?]*\)?,?)\s+[-–—]\s*\n\s*(?=\S[^\n]{0,60}?\d{4})/g, '$1 - ')
     .replace(/(\([a-h]{1,3}[1-8][!?]*)\s*\n\s*((?:[A-D]\d?)+\))/g, '$1 $2');
   let t = joined.replace(inlineRefYear, ' ').replace(inlineRef, ' ');
+  // A plain Russian word right before a solution ("на две: f4(fe5), ...") is made of letters
+  // that look like move files (н->h, а->a, д->d, в->b, е->e) and glues to the moves. This
+  // source has a text layer: a lowercase word with no digit is never a move.
+  t = t.replace(/(^|\s)[а-яё]+[,.:;!?]*(?=\s|$)/gm, '$1' + COLUMN_BREAK.trim());
+  // Two continuations after a common start, each after " I ":
+  // "ed6(f2), I d4(g1), ..., f6+ I ab6(e5), ..., e7(h6)=" -> one full line per continuation.
+  t = t.split('\n').map((line) => {
+    const parts = line.split(/\s+I\s+/);
+    const branches = parts.slice(1);
+    const sharedStart = parts.length >= 3 && /,\s*$/.test(parts[0]);
+    const allEnd = branches.every((b) => /[+=]\s*$/.test(b));
+    if (!sharedStart || !allEnd) {
+      return line;
+    }
+    return branches.map((b) => parts[0].trim() + ' ' + b.trim()).join('\n');
+  }).join('\n');
   // "VP1", "VP2" variation markers -> a letter A-D this post does not use yet.
   const used = new Set();
   for (const m of t.matchAll(/(?:^|[\s,+=])([A-D])\s*\(|[a-h][1-8][!?]*\s*([A-D]+)\s*\)/g)) {

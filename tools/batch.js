@@ -232,7 +232,11 @@ function processPdf(pdf, source, workRoot) {
         // at "..."; the moves written in the source are enough, it is not played on.
         const endsOpen = /\.{3}\s*[+=]?\s*$/.test(cand.replace(/…/g, '...').trim());
         const mainDone = !p.error && (p.result === '+' || p.result === '=' || endsOpen);
-        const tooShort = p.moves.length < (endsOpen ? 1 : 2); // "совпала с первым ходом fe3+"
+        // The solution ends where the source ends: one move is enough when the author closed it himself
+        // ("d4+", "g7...+"). A lone move with no ending stays out ("совпала с первым ходом fe3").
+        const closed = endsOpen || p.result === '+' || p.result === '=';
+        const tooShort = p.moves.length < (closed ? 1 : 2);
+        p.oneMoveClosed = p.moves.length === 1 && !endsOpen;
         const complete = mainDone && !tooShort && p.varErrors.length === 0;
         // Main line replays to the end, only a side variation does not: usable without it.
         const mainOnly = mainDone && !tooShort && p.varErrors.length > 0 && p.moves.length >= 6;
@@ -337,6 +341,14 @@ function processPdf(pdf, source, workRoot) {
         pool = sharedFull;
       }
       const pick = pool.find((x) => countInferred(x.p.moves) === 0) || pool[0];
+      // "c5+" alone, fitting several diagrams of the post: nothing ties it to this one.
+      const fitsElsewhere = boards.some((o) => o !== b && o.plays.some((x) => x.ci === pick.ci));
+      if (pick.p.oneMoveClosed && fitsElsewhere) {
+        item.status = 'partial';
+        item.source = pick.cand;
+        item.notes.push('один хід, який підходить і до інших діаграм поста — не прив’язати впевнено');
+        continue;
+      }
       if (!free.includes(pick)) {
         item.review.push('окремого тексту розв’язку немає — узято той самий, що в іншої діаграми поста');
       }

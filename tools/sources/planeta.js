@@ -81,7 +81,10 @@ function isAuthorCaption(text) {
 // the quoted publication; without quotes the line must start with "И.Фамилия".
 const QUOTED_DATE = '(?:(\\d{1,2})\\.(\\d{1,2})\\.)?(\\d{4})\\s*г\\.?\\s*$';
 const QUOTED_NAME = '((?:[А-ЯЁA-Z]\\.\\s?){0,2}[А-ЯЁA-Z][а-яёa-z-]+)';
-const QUOTED_RE = new RegExp(QUOTED_NAME + '\\s+(?:[А-ЯЁ]{1,4}\\s+)?["«][^"»]+["»]\\s*' + QUOTED_DATE);
+// between the name and the publication: 'МК', 'конкурс'; after it: '№9'
+const QUOTED_RE = new RegExp(QUOTED_NAME + '\\s+(?:[А-ЯЁ]{1,4}\\s+|конкурс\\s+|журнал\\s+|газета\\s+)?["«][^"»]+["»]\\s*(?:№\\s*\\d+\\s*)?' + QUOTED_DATE);
+// the whole line is a name and a year: 'Мишин 1925г.'
+const QUOTED_BARE_RE = new RegExp('^\\s*' + QUOTED_NAME + '\\s+()()(\\d{4})\\s*г\\.?\\s*$');
 const QUOTED_PLAIN_RE = new RegExp('^\\s*([А-ЯЁA-Z]\\.\\s?[А-ЯЁA-Z][а-яёa-z-]+)\\s+[^"«»]{0,40}?' + QUOTED_DATE);
 // second line of a two-line caption: '"МиФ" 16.12.2016г.' under 'А.Фурманова (обработка Д.Камчицкого)'
 const QUOTED_TAIL_RE = new RegExp('^\\s*["«][^"»]+["»]\\s*' + QUOTED_DATE);
@@ -91,7 +94,7 @@ function quotedCaption(text, lineAbove) {
   if (isAuthorCaption(text)) {
     return null;
   }
-  let m = text.match(QUOTED_RE) || text.match(QUOTED_PLAIN_RE);
+  let m = text.match(QUOTED_RE) || text.match(QUOTED_PLAIN_RE) || text.match(QUOTED_BARE_RE);
   if (!m) {
     const tail = text.match(QUOTED_TAIL_RE);
     const head = tail && lineAbove ? lineAbove.match(QUOTED_HEAD_RE) : null;
@@ -320,10 +323,14 @@ function cleanText(text) {
   // "f4 (c3) c1 X.", "d2 ... X."
   const joined = text
     .replace(/([a-hс][1-8][!?]*)\s+(\.{3}|…)/g, '$1$2') // "d2 ... X." -> "d2... X."
+    // "g7...X. Варианты рассмотрите самостоятельно." — the sentence after the ending is not part of the solution
+    .replace(/((?:\.{3}|…)\s*[XХ])\.[ \t]+(?=[А-ЯЁ])/g, '$1.\n')
     .replace(/([a-hс][1-8][!?]*|\)|\.{3}|…)\s*[XХ]\.?(?=\s|$)/gm, '$1+')
+    // A reference wrapped after the name: "d8 – А.Буткевич,\n1975г. - (c1 A)"
+    .replace(/(\s[-–—]\s+[^\n–—-]{2,40},)[ \t]*\n\s*(?=\d{4}\s*г?\.?\s*[-–—])/g, '$1 ')
     .replace(/…/g, '...')
     .replace(/([a-h][1-8][!?]*\)?,?)\s+[-–—]\s*\n\s*(?=\S[^\n]{0,60}?\d{4})/g, '$1 - ')
-    .replace(/(\([a-h]{1,3}[1-8][!?]*)\s*\n\s*((?:[A-D]\d?)+\))/g, '$1 $2');
+    .replace(/(\([a-h]{1,3}[1-8][!?]*(?:\s+VP\d*)*)\s*\n\s*((?:(?:[A-D]\d?|VP\d*)\s*)+\))/g, '$1 $2');
   let t = joined.replace(inlineRefYear, ' ').replace(inlineRef, ' ');
   // A plain Russian word right before a solution ("на две: f4(fe5), ...") is made of letters
   // that look like move files (н->h, а->a, д->d, в->b, е->e) and glues to the moves. This

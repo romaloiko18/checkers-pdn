@@ -4,9 +4,10 @@
 //   node tools/batch.js --source planeta --in <folder with PDFs> --out <folder>
 //
 // Output: <out>/<base>/pdn/<base>-NN.pdn (Windows-1251, CRLF) per PDF,
-// <out>/<base>/meta/review.html + report.json, and <out>/<base>.zip to send. A position goes into the .pdn only when its board was read
-// without doubts and its solution replays by the rules to the end; everything
-// else is listed in the report with the reason. Needs poppler (pdftohtml).
+// <out>/<base>/meta/review.html + report.json, and <out>/<base>.zip to send. Every diagram goes into the .pdn
+// (Roman's rule, 2026-12-12): with its solution when the board was read without doubts and the solution
+// replays by the rules to the end, otherwise as a bare position with the reason in a comment.
+// The report lists which is which. Needs poppler (pdftohtml).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -69,7 +70,18 @@ function checkAuroraTree(start, moves) {
   return problems;
 }
 
-const manualUsed = new Set();
+// A diagram whose solution is missing or does not replay still goes into the file: the position
+// alone, result "*", and a comment saying why there are no moves (with the author's text, if any).
+function positionOnlyPdn(item, event) {
+  const parts = ['Лише позиція: ' + item.notes.join('; ') + '.'];
+  if (item.source) {
+    parts.push('У джерелі: ' + item.source);
+  }
+  return item.engine.toAuroraPDN({
+    start: item.start, moves: [], result: '*', white: item.author, event, date: item.date,
+    comment: parts.join(' ').replace(/×/g, 'x'),
+  });
+}
 
 // Start-end moves entered by hand -> engine notation; null unless every move is legal and unambiguous.
 function playManual(E, start, moves) {
@@ -260,7 +272,7 @@ function processPdf(pdf, source, workRoot) {
         review: foreignRules ? ['у пості згадано інший вид шашок — перевірити, що це російські'] : [],
         k: b.k, date: b.d.date || post.date, author: b.d.author, authorRaw: b.d.authorRaw, authorFromCaption: b.d.authorFromCaption,
         size: b.board.size, fen: b.E.toFEN(b.pos), img: path.join(workDir, path.basename(b.d.src)), status: 'fail', notes: [], source: '', pdn: '', movetext: '',
-        candidates: candidates,
+        candidates: candidates, start: b.pos, engine: b.E,
       };
       items.push(item);
       if (b.board.doubts.length > 0 || b.board.offDark.length > 0) {
@@ -269,11 +281,6 @@ function processPdf(pdf, source, workRoot) {
         continue;
       }
       const manual = (source.MANUAL || {})[item.fen];
-      if (manual && manualUsed.has(item.fen)) {
-        item.status = 'fail';
-        item.notes.push('та сама позиція вже записана вручну (повтор у іншому пості)');
-        continue;
-      }
       if (manual) {
         const line = playManual(b.E, b.pos, manual.moves);
         if (!line) {
@@ -281,7 +288,6 @@ function processPdf(pdf, source, workRoot) {
           item.notes.push('ручний розв’язок не програється за правилами');
           continue;
         }
-        manualUsed.add(item.fen);
         item.status = 'ok';
         item.author = manual.author;
         item.source = manual.moves.join(' ');
@@ -425,6 +431,12 @@ function processPdf(pdf, source, workRoot) {
       });
     }
   }
+  for (const item of items) {
+    if (item.status !== 'ok') {
+      item.positionOnly = true;
+      item.pdn = positionOnlyPdn(item, doc.event);
+    }
+  }
   return { pdf, name, doc, items };
 }
 
@@ -452,21 +464,20 @@ function esc(s) {
 }
 
 const STATUS_UA = {
-  ok: 'у файлі', partial: 'розв’язок не пройшов перевірку', fail: 'без розв’язку', board: 'дошка під сумнівом', ambiguous: 'неоднозначно', notation: 'запис ходу',
+  ok: 'з розв’язком', partial: 'лише позиція — розв’язок не пройшов перевірку', fail: 'лише позиція — без розв’язку',
+  board: 'лише позиція — дошка під сумнівом', ambiguous: 'лише позиція — неоднозначно', notation: 'лише позиція — запис ходу',
 };
 
 function reviewHtml(runs) {
   let body = '';
   for (const run of runs) {
     const ok = run.items.filter((i) => i.status === 'ok').length;
-    body += '<h2>' + esc(run.name) + ' → ' + esc(run.outName) + ' <small>(' + ok + ' з ' + run.items.length + ' у файлі)</small></h2>';
+    body += '<h2>' + esc(run.name) + ' → ' + esc(run.outName) + ' <small>(у файлі ' + run.items.length + ', з розв’язком ' + ok + ')</small></h2>';
     let n = 0;
     for (const it of run.items) {
-      if (it.status === 'ok') {
-        n++;
-      }
+      n++;
       const img = 'data:image/png;base64,' + fs.readFileSync(it.img).toString('base64');
-      body += '<div class="it ' + it.status + '"><div class="hd">Діаграма ' + it.k + (it.status === 'ok' ? ' · партія №' + n + ' у файлі' : '')
+      body += '<div class="it ' + it.status + '"><div class="hd">Діаграма ' + it.k + ' · партія №' + n + ' у файлі'
         + ' · <b>' + STATUS_UA[it.status] + '</b></div><div class="row"><img src="' + img + '">' + boardHtml(it.fen)
         + '<div class="tx"><div><b>' + esc(it.author) + '</b>, ' + esc(it.date) + (it.authorFromCaption ? '' : ' <i>(автор — з назви теми)</i>')
         + ' <span class="raw">підпис: ' + esc(it.authorRaw) + '</span></div><div class="fen">' + esc(it.fen) + '</div>'
@@ -511,7 +522,7 @@ function main() {
     const run = processPdf(path.join(args.in, f), source, workRoot);
     const page = pageNumber(f);
     run.outName = source.fileBase(run.doc.topic) + (page ? '-' + page : '') + '.pdn';
-    const games = run.items.filter((i) => i.status === 'ok').map((i) => i.pdn);
+    const games = run.items.map((i) => i.pdn);
     if (!bundle) {
       // One folder to send: <base>/pdn (files for Aurora) and <base>/meta (review, report).
       bundle = source.fileBase(run.doc.topic);
@@ -533,7 +544,7 @@ function main() {
   const report = runs.map((run) => ({
     pdf: path.basename(run.pdf), out: run.outName, topic: run.doc.topic, event: run.doc.event,
     items: run.items.map((i) => ({
-      k: i.k, status: i.status, date: i.date, author: i.author, authorRaw: i.authorRaw, fen: i.fen, source: i.source, movetext: i.movetext, notes: i.notes, review: i.review,
+      k: i.k, status: i.status, date: i.date, author: i.author, authorRaw: i.authorRaw, fen: i.fen, positionOnly: Boolean(i.positionOnly), source: i.source, movetext: i.movetext, notes: i.notes, review: i.review,
     })),
   }));
   fs.writeFileSync(path.join(metaDir, 'report.json'), JSON.stringify({ summary, report }, null, 1));

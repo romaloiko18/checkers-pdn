@@ -279,9 +279,9 @@ function buildReport(result) {
     }
     const flagged = accepted.filter((i) => i.review.length > 0).length;
     lines.push('Звіт: ' + path.basename(run.out));
-    lines.push('У файлі: ' + accepted.length + ' з ' + run.items.length + ' діаграм.');
+    lines.push('У файлі всі ' + run.items.length + ' діаграм: з розв’язком ' + accepted.length + ', лише позиція ' + (run.items.length - accepted.length) + '.');
     if (accepted.length < run.items.length) {
-      lines.push('Не увійшли — ' + (run.items.length - accepted.length) + ':');
+      lines.push('Лише позиція, без ходів — ' + (run.items.length - accepted.length) + ':');
       lines.push(...groupLines(rejected));
     }
     if (flagged > 0) {
@@ -291,7 +291,7 @@ function buildReport(result) {
     lines.push('');
   }
   lines.push('Перевірка ходів: ' + result.verify.replace(/^Разом:\s*/, ''));
-  lines.push('Номери — це номери діаграм у meta/review.html.');
+  lines.push('Номери — це номери діаграм у meta/review.html і номери партій у файлі.');
   return lines.join('\n');
 }
 
@@ -365,15 +365,15 @@ async function run() {
   let stage = 'конвертація';
   try {
     const result = convert(dir);
-    console.log('positions: ' + result.ok + ' of ' + result.total + ', verify clean: ' + result.clean);
-    if (!result.clean || result.ok === 0) {
-      const why = result.ok === 0 ? 'жодної позиції не розпізнано' : 'перевірка ходів знайшла помилки (' + result.verify + ')';
+    console.log('positions: ' + result.total + ', with solution: ' + result.ok + ', verify clean: ' + result.clean);
+    if (!result.clean || result.total === 0) {
+      const why = result.total === 0 ?'жодної позиції не розпізнано' : 'перевірка ходів знайшла помилки (' + result.verify + ')';
       await say('Не вийшло: ' + why + '. Файли не надсилаю.');
       process.exitCode = 1;
       return;
     }
     stage = 'відправка';
-    await sendFile(result.zip, 'Готово: ' + result.ok + ' позицій з ' + result.total + '.');
+    await sendFile(result.zip, 'Готово: ' + result.total + ' позицій у файлах, з розв’язком ' + result.ok + '.');
     for (const part of chunks(buildReport(result), 3500)) {
       await say(part);
     }

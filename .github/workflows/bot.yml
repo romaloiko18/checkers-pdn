@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+    inputs:
+      send:
+        description: 'Folder inside outbox/ to send to the chat (empty = normal poll)'
+        required: false
+        default: ''
 
 concurrency:
   group: bot
@@ -25,6 +30,11 @@ jobs:
       ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
     steps:
       - uses: actions/checkout@v4
+      - name: Send ready files
+        if: github.event_name == 'workflow_dispatch' && inputs.send != ''
+        env:
+          SEND_FOLDER: ${{ inputs.send }}
+        run: node tools/bot.js send "outbox/$SEND_FOLDER"
       - name: Is a PDF waiting?
         id: has
         run: node tools/bot.js has

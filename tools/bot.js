@@ -6,6 +6,7 @@
 //   node tools/bot.js has           — is there a PDF waiting? (for the workflow: has=true|false)
 //   node tools/bot.js run           — new PDFs from the chat: check, convert, send zip + report back
 //   node tools/bot.js check <pdf>   — only the pre-check of one file
+//   node tools/bot.js send <folder> — send ready .pdn files and .txt reports from outbox/<name> to the chat
 // Settings come from the environment (GitHub secrets) or, on a laptop, from ~/Desktop/checkers/.env:
 //   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALLOWED_USER_IDS (comma separated; empty = anyone in the chat).
 // Logs must stay free of file names, people's names and ids: on GitHub they are public.
@@ -397,6 +398,29 @@ async function has() {
   }
 }
 
+// Ready files from a folder of the repository (outbox/<name>): every .pdn as a document, every .txt
+// as text. Used for one-off deliveries such as tools/missing.js output; started by hand (workflow input).
+async function send(folder) {
+  const dir = path.resolve(SCRIPTS, folder);
+  const insideOutbox = dir.startsWith(path.join(SCRIPTS, 'outbox') + path.sep);
+  if (!insideOutbox || !fs.existsSync(dir)) {
+    throw new Error('send: folder must exist inside outbox/');
+  }
+  const names = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const files = names.filter((f) => /\.pdn$/i.test(f));
+  const texts = names.filter((f) => /\.txt$/i.test(f));
+  for (const f of files) {
+    const games = (fs.readFileSync(path.join(dir, f), 'latin1').match(/^\[White /gm) || []).length;
+    await sendFile(path.join(dir, f), 'Позиції, яких не було в надісланих файлах: ' + games + '. Лише позиції, без ходів.');
+  }
+  for (const f of texts) {
+    for (const part of chunks(fs.readFileSync(path.join(dir, f), 'utf8').trim(), 3500)) {
+      await say(part);
+    }
+  }
+  console.log('sent files: ' + files.length + ', reports: ' + texts.length);
+}
+
 // Laptop only: prints names and ids, never run it on GitHub.
 async function peek() {
   const me = await call('getMe');
@@ -429,8 +453,10 @@ async function main() {
     await has();
   } else if (mode === 'run') {
     await run();
+  } else if (mode === 'send' && arg) {
+    await send(arg);
   } else {
-    console.log('usage: node tools/bot.js peek | has | run | check <pdf>');
+    console.log('usage: node tools/bot.js peek | has | run | check <pdf> | send <outbox folder>');
   }
 }
 

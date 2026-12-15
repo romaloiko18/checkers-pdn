@@ -34,7 +34,10 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.send != ''
         env:
           SEND_FOLDER: ${{ inputs.send }}
-        run: node tools/bot.js send "outbox/$SEND_FOLDER"
+          CHECKERS_ROOT: ${{ runner.temp }}
+        run: |
+          command -v zip || sudo apt-get install -y zip
+          node tools/bot.js send "outbox/$SEND_FOLDER"
       - name: Is a PDF waiting?
         id: has
         run: node tools/bot.js has

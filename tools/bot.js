@@ -393,8 +393,9 @@ async function has() {
   }
 }
 
-// Ready files from a folder of the repository (outbox/<name>): every .pdn, then every .txt report, as
-// documents. Used for one-off deliveries such as tools/missing.js output; started by hand (workflow input).
+// Ready files from a folder of the repository (outbox/<name>), sent like a processed PDF: one zip
+// (pdn/ + meta/ with the .html) and one .txt report next to it. Used for one-off deliveries such as
+// tools/missing.js output; started by hand (workflow input).
 async function send(folder) {
   const dir = path.resolve(SCRIPTS, folder);
   const insideOutbox = dir.startsWith(path.join(SCRIPTS, 'outbox') + path.sep);
@@ -403,16 +404,34 @@ async function send(folder) {
   }
   const names = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const files = names.filter((f) => /\.pdn$/i.test(f));
-  const texts = names.filter((f) => /\.(txt|html)$/i.test(f));
+  const pages = names.filter((f) => /\.html$/i.test(f));
+  const texts = names.filter((f) => /\.txt$/i.test(f));
+  if (files.length === 0) {
+    throw new Error('send: no .pdn in the folder');
+  }
+  const base = 'Shkludov-' + path.basename(dir);
+  const out = fs.mkdtempSync(path.join(WORK_ROOT, 'send-'));
+  fs.mkdirSync(path.join(out, base, 'pdn'), { recursive: true });
+  let games = 0;
   for (const f of files) {
-    const games = (fs.readFileSync(path.join(dir, f), 'latin1').match(/^\[White /gm) || []).length;
-    await sendFile(path.join(dir, f), /fixed/i.test(f) ? 'Виправлені дошки: ' + games + '. Брати замість цих самих діаграм у попередніх файлах.'
-      : 'Позиції, яких не було в надісланих файлах: ' + games + '. Лише позиції, без ходів.');
+    games += (fs.readFileSync(path.join(dir, f), 'latin1').match(/^\[White /gm) || []).length;
+    fs.copyFileSync(path.join(dir, f), path.join(out, base, 'pdn', f));
   }
-  for (const f of texts) {
-    await sendFile(path.join(dir, f), /\.html$/i.test(f) ? 'Звіт із картинками: відкрити у браузері' : 'Звіт');
+  if (pages.length > 0) {
+    fs.mkdirSync(path.join(out, base, 'meta'));
   }
-  console.log('sent files: ' + files.length + ', reports: ' + texts.length);
+  for (const f of pages) {
+    fs.copyFileSync(path.join(dir, f), path.join(out, base, 'meta', f));
+  }
+  execFileSync('zip', ['-q', '-r', base + '.zip', base], { cwd: out });
+  await sendFile(path.join(out, base + '.zip'), 'Готово: файлів .pdn ' + files.length + ', партій ' + games + '. Звіт із картинками — у папці meta.');
+  if (texts.length > 0) {
+    const parts = texts.map((f) => fs.readFileSync(path.join(dir, f), 'utf8').replace(/^\ufeff/, '').trim());
+    const reportFile = path.join(out, base + '-report.txt');
+    writeReport(reportFile, parts.join('\n\n----------\n\n'));
+    await sendFile(reportFile, 'Звіт');
+  }
+  console.log('sent zip: 1, .pdn inside: ' + files.length + ', reports: ' + (texts.length > 0 ? 1 : 0));
 }
 
 // Laptop only: prints names and ids, never run it on GitHub.

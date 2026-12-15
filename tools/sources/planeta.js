@@ -201,11 +201,32 @@ function linesBetween(texts, from, to) {
   return lines;
 }
 
+// The page title. A quoted problem's caption looks the same and may come first (page 14 of 2023 opens
+// with "В.Соков, 1939г."), so take the author and year met most often.
+function topicTitle(texts) {
+  const groups = new Map();
+  for (const t of texts) {
+    if (isAuthorCaption(t.text) && !/Re:/.test(t.text)) {
+      const m = t.text.match(AUTHOR_RE);
+      const key = formatAuthors(m[1]) + ' ' + m[2];
+      const group = groups.get(key) || { text: t.text.trim(), count: 0 };
+      group.count++;
+      groups.set(key, group);
+    }
+  }
+  let best = { text: '', count: 0 };
+  for (const group of groups.values()) {
+    if (group.count > best.count) {
+      best = group;
+    }
+  }
+  return best.text;
+}
+
 // -> { topic, posts: [{ date, top, bottom, lines, diagrams: [{ src, top, left, author, authorRaw }] }] }
 function parseDocument(xml, isDiagram) {
   const { texts, images } = parseXml(xml);
-  const titleText = texts.find((t) => isAuthorCaption(t.text) && !/Re:/.test(t.text));
-  const topic = titleText ? titleText.text.trim() : '';
+  const topic = topicTitle(texts);
   const topicAuthor = topic ? formatAuthors(topic.match(AUTHOR_RE)[1]) : '';
   const heads = texts
     .filter((t) => DATE_RE.test(t.text) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text))
@@ -252,6 +273,62 @@ function parseDocument(xml, isDiagram) {
 // diagrams: empty 0/0, black man 0.74 dark, white man 0.62 orange,
 // black king 0.63 dark + 0.06 orange, white king 0.53 orange + 0.08 dark.
 function readBoard(img, rules) {
+  const style = STYLES.find((st) => near(colorAt(img, DARK_CORNER.x, DARK_CORNER.y), st.empty, 4));
+  return style ? readStyledBoard(img, rules, style) : readOrangeBoard(img, rules);
+}
+
+// Other board drawings of the forum: average colour of the middle of a cell, measured on pages 2, 11-18
+// of 2023 (30 boards). Every man is drawn with the same pixels, so a colour that is not in the table
+// (a king, a new drawing) is a doubtful square, never a guess.
+const STYLES = [
+  { name: 'wood, blue and white men', empty: [171, 85, 0], white: [241, 241, 219], black: [53, 53, 77] },
+  { name: 'amber', empty: [188, 119, 30], white: [236, 236, 218], black: [87, 87, 105] },
+  { name: 'gray, brown and cream men', empty: [168, 176, 184], white: [240, 228, 195], black: [110, 69, 50] },
+];
+const DARK_CORNER = { x: 1, y: CELL_PX + 1 }; // corner of a7, a dark square: the board colour even under a man
+
+function colorAt(img, x, y) {
+  const i = (y * img.width + x) * 3;
+  return [img.rgb[i], img.rgb[i + 1], img.rgb[i + 2]];
+}
+
+function near(a, b, tolerance) {
+  return a.every((v, k) => Math.abs(v - b[k]) <= tolerance);
+}
+
+function readStyledBoard(img, rules, style) {
+  const size = img.width / CELL_PX;
+  const R = size === 10 ? rules.intl : rules;
+  const pieces = {};
+  const doubts = [];
+  for (let r = 0; r < size; r++) {
+    for (let f = 0; f < size; f++) {
+      if (!R.isDark(f, r)) {
+        continue;
+      }
+      const sum = [0, 0, 0];
+      for (let y = 6; y < 17; y++) {
+        for (let x = 6; x < 17; x++) {
+          colorAt(img, f * CELL_PX + x, (size - 1 - r) * CELL_PX + y).forEach((v, k) => {
+            sum[k] += v;
+          });
+        }
+      }
+      const mean = sum.map((v) => v / 121);
+      const s = R.sq(f, r);
+      if (near(mean, style.white, 2)) {
+        pieces[s] = 'w';
+      } else if (near(mean, style.black, 2)) {
+        pieces[s] = 'b';
+      } else if (!near(mean, style.empty, 2)) {
+        doubts.push(s);
+      }
+    }
+  }
+  return { pieces, doubts, offDark: [], size };
+}
+
+function readOrangeBoard(img, rules) {
   const size = img.width / CELL_PX;
   const R = size === 10 ? rules.intl : rules;
   const cell = CELL_PX;

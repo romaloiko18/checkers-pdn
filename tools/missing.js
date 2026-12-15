@@ -12,12 +12,15 @@ const fs = require('fs');
 const path = require('path');
 const R = require('../rules.js');
 
+const { impossible } = require('./sane.js');
+
 const KIND = {
   partial: 'розв’язок із тексту не програється або не має кінця',
   fail: 'у пості немає розв’язку до цієї діаграми',
   board: 'діаграму не вдалося прочитати впевнено',
   notation: 'взяття можливе двома маршрутами',
   ambiguous: 'неоднозначно',
+  reread: 'позицію перечитано за картинкою, без розв’язку',
 };
 
 function engineOf(fen) {
@@ -60,8 +63,14 @@ function main() {
       lines.push(run.pdf + ' (' + run.out + '): пропущено ' + missed.length + ' з ' + run.items.length);
       const byKind = {};
       for (const item of missed) {
-        n++;
         const E = engineOf(item.fen);
+        const wrong = impossible(E.fromFEN(item.fen), E === R.intl ? 10 : 8);
+        if (wrong) {
+          const unreadKind = 'НЕ У ФАЙЛІ: дошку не прочитано, позицію внести вручну';
+          byKind[unreadKind] = (byKind[unreadKind] || []).concat('діаграма ' + item.k);
+          continue;
+        }
+        n++;
         const where = run.out.replace(/\.pdn$/i, '') + ', діаграма ' + item.k;
         const parts = [where + '. Лише позиція: ' + item.notes.join('; ') + '.'];
         if (item.source) {

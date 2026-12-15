@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const R = require('../rules.js');
+const { impossible } = require('./sane.js');
 const PNG = require('./png.js');
 
 function parseArgs(argv) {
@@ -278,6 +279,14 @@ function processPdf(pdf, source, workRoot) {
       if (b.board.doubts.length > 0 || b.board.offDark.length > 0) {
         item.status = 'board';
         item.notes.push('дошка: сумнівні поля ' + b.board.doubts.concat(b.board.offDark).join(', '));
+      }
+      const wrong = impossible(b.pos, b.board.size);
+      if (wrong) {
+        item.status = 'board';
+        item.unread = true;
+        item.notes.push('такої позиції не буває: ' + wrong);
+      }
+      if (item.status === 'board') {
         continue;
       }
       const manual = (source.MANUAL || {})[item.fen];
@@ -433,8 +442,9 @@ function processPdf(pdf, source, workRoot) {
   }
   for (const item of items) {
     if (item.status !== 'ok') {
-      item.positionOnly = true;
-      item.pdn = positionOnlyPdn(item, doc.event);
+      // A board that cannot exist was misread: the report names it, the file does not get it.
+      item.positionOnly = !item.unread;
+      item.pdn = item.unread ? '' : positionOnlyPdn(item, doc.event);
     }
   }
   return { pdf, name, doc, items };
@@ -465,19 +475,22 @@ function esc(s) {
 
 const STATUS_UA = {
   ok: 'з розв’язком', partial: 'лише позиція — розв’язок не пройшов перевірку', fail: 'лише позиція — без розв’язку',
-  board: 'лише позиція — дошка під сумнівом', ambiguous: 'лише позиція — неоднозначно', notation: 'лише позиція — запис ходу',
+  board: 'дошка під сумнівом — звірити з картинкою', ambiguous: 'лише позиція — неоднозначно', notation: 'лише позиція — запис ходу',
 };
 
 function reviewHtml(runs) {
   let body = '';
   for (const run of runs) {
     const ok = run.items.filter((i) => i.status === 'ok').length;
-    body += '<h2>' + esc(run.name) + ' → ' + esc(run.outName) + ' <small>(у файлі ' + run.items.length + ', з розв’язком ' + ok + ')</small></h2>';
+    body += '<h2>' + esc(run.name) + ' → ' + esc(run.outName) + ' <small>(діаграм ' + run.items.length + ', у файлі ' + run.items.filter((i) => !i.unread).length + ', з розв’язком ' + ok + ')</small></h2>';
     let n = 0;
     for (const it of run.items) {
-      n++;
+      if (!it.unread) {
+        n++;
+      }
+      const game = it.unread ? 'НЕ У ФАЙЛІ, внести вручну' : 'партія №' + n + ' у файлі';
       const img = 'data:image/png;base64,' + fs.readFileSync(it.img).toString('base64');
-      body += '<div class="it ' + it.status + '"><div class="hd">Діаграма ' + it.k + ' · партія №' + n + ' у файлі'
+      body += '<div class="it ' + it.status + '"><div class="hd">Діаграма ' + it.k + ' · ' + game
         + ' · <b>' + STATUS_UA[it.status] + '</b></div><div class="row"><img src="' + img + '">' + boardHtml(it.fen)
         + '<div class="tx"><div><b>' + esc(it.author) + '</b>, ' + esc(it.date) + (it.authorFromCaption ? '' : ' <i>(автор — з назви теми)</i>')
         + ' <span class="raw">підпис: ' + esc(it.authorRaw) + '</span></div><div class="fen">' + esc(it.fen) + '</div>'
@@ -544,7 +557,7 @@ function main() {
   const report = runs.map((run) => ({
     pdf: path.basename(run.pdf), out: run.outName, topic: run.doc.topic, event: run.doc.event,
     items: run.items.map((i) => ({
-      k: i.k, status: i.status, date: i.date, author: i.author, authorRaw: i.authorRaw, fen: i.fen, positionOnly: Boolean(i.positionOnly), source: i.source, movetext: i.movetext, notes: i.notes, review: i.review,
+      k: i.k, status: i.status, date: i.date, author: i.author, authorRaw: i.authorRaw, fen: i.fen, positionOnly: Boolean(i.positionOnly), unread: Boolean(i.unread), source: i.source, movetext: i.movetext, notes: i.notes, review: i.review,
     })),
   }));
   fs.writeFileSync(path.join(metaDir, 'report.json'), JSON.stringify({ summary, report }, null, 1));

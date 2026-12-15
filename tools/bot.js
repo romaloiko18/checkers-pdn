@@ -203,13 +203,17 @@ function convert(dir) {
     { cwd: SCRIPTS, encoding: 'utf8' }).trim().split('\n').pop();
   const report = reportTools.load(path.join(out, base, 'meta', 'report.json'));
   const counts = reportTools.totals(report);
-  return { zip: path.join(out, zip), report, verify, clean: /проблем 0\s*$/.test(verify), total: counts.total, ok: counts.ok };
+  const unread = report.reduce((n, run) => n + run.items.filter((i) => i.unread).length, 0);
+  return { zip: path.join(out, zip), report, verify, clean: /проблем 0\s*$/.test(verify), total: counts.total - unread, unread, ok: counts.ok };
 }
 
 function rejectionKind(item, acceptedTexts) {
   const notes = item.notes.join('; ');
   if (item.status === 'notation') {
     return 'взяття можливе двома маршрутами';
+  }
+  if (item.unread) {
+    return 'НЕ У ФАЙЛІ: дошку не прочитано, позицію внести вручну';
   }
   if (item.status === 'board') {
     return 'діаграму не вдалося прочитати впевнено';
@@ -280,9 +284,12 @@ function buildReport(result) {
     }
     const flagged = accepted.filter((i) => i.review.length > 0).length;
     lines.push('Звіт: ' + path.basename(run.out));
-    lines.push('У файлі всі ' + run.items.length + ' діаграм: з розв’язком ' + accepted.length + ', лише позиція ' + (run.items.length - accepted.length) + '.');
+    const unread = run.items.filter((i) => i.unread).length;
+    const bare = run.items.length - accepted.length - unread;
+    lines.push('Діаграм ' + run.items.length + ': з розв’язком ' + accepted.length + ', лише позиція ' + bare
+      + (unread > 0 ? ', не у файлі ' + unread : '') + '.');
     if (accepted.length < run.items.length) {
-      lines.push('Лише позиція, без ходів — ' + (run.items.length - accepted.length) + ':');
+      lines.push('Без ходів — ' + (run.items.length - accepted.length) + ':');
       lines.push(...groupLines(rejected));
     }
     if (flagged > 0) {
@@ -292,27 +299,14 @@ function buildReport(result) {
     lines.push('');
   }
   lines.push('Перевірка ходів: ' + result.verify.replace(/^Разом:\s*/, ''));
-  lines.push('Номери — це номери діаграм у meta/review.html і номери партій у файлі.');
+  lines.push('Номери — це номери діаграм у meta/review.html. Номер партії у файлі такий самий, якщо перед нею немає діаграм «не у файлі».');
   return lines.join('\n');
 }
 
-// Telegram takes at most 4096 characters per message: split the report at empty lines.
-function chunks(text, limit) {
-  const parts = [];
-  let current = '';
-  for (const block of text.split('\n\n')) {
-    const joined = current ? current + '\n\n' + block : block;
-    if (joined.length > limit && current) {
-      parts.push(current);
-      current = block;
-    } else {
-      current = joined;
-    }
-  }
-  if (current) {
-    parts.push(current);
-  }
-  return parts;
+// Reports go to the chat as files, not as long messages (Roman, 2026-12-15). The byte order mark and
+// CRLF are for Notepad on an old Windows.
+function writeReport(file, text) {
+  fs.writeFileSync(file, '\ufeff' + text.replace(/\r?\n/g, '\r\n') + '\r\n');
 }
 
 // ---------- modes ----------
@@ -374,10 +368,11 @@ async function run() {
       return;
     }
     stage = 'відправка';
-    await sendFile(result.zip, 'Готово: ' + result.total + ' позицій у файлах, з розв’язком ' + result.ok + '.');
-    for (const part of chunks(buildReport(result), 3500)) {
-      await say(part);
-    }
+    await sendFile(result.zip, 'Готово: ' + result.total + ' позицій у файлах, з розв’язком ' + result.ok + '.'
+      + (result.unread > 0 ? ' Не прочитано дощок: ' + result.unread + ' — номери у звіті.' : ''));
+    const reportFile = result.zip.replace(/\.zip$/i, '') + '-report.txt';
+    writeReport(reportFile, buildReport(result));
+    await sendFile(reportFile, 'Звіт');
   } catch (e) {
     console.error('failed at stage: ' + (stage === 'конвертація' ? 'convert' : 'send'));
     process.exitCode = 1;
@@ -398,8 +393,8 @@ async function has() {
   }
 }
 
-// Ready files from a folder of the repository (outbox/<name>): every .pdn as a document, every .txt
-// as text. Used for one-off deliveries such as tools/missing.js output; started by hand (workflow input).
+// Ready files from a folder of the repository (outbox/<name>): every .pdn, then every .txt report, as
+// documents. Used for one-off deliveries such as tools/missing.js output; started by hand (workflow input).
 async function send(folder) {
   const dir = path.resolve(SCRIPTS, folder);
   const insideOutbox = dir.startsWith(path.join(SCRIPTS, 'outbox') + path.sep);
@@ -408,15 +403,14 @@ async function send(folder) {
   }
   const names = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const files = names.filter((f) => /\.pdn$/i.test(f));
-  const texts = names.filter((f) => /\.txt$/i.test(f));
+  const texts = names.filter((f) => /\.(txt|html)$/i.test(f));
   for (const f of files) {
     const games = (fs.readFileSync(path.join(dir, f), 'latin1').match(/^\[White /gm) || []).length;
-    await sendFile(path.join(dir, f), 'Позиції, яких не було в надісланих файлах: ' + games + '. Лише позиції, без ходів.');
+    await sendFile(path.join(dir, f), /fixed/i.test(f) ? 'Виправлені дошки: ' + games + '. Брати замість цих самих діаграм у попередніх файлах.'
+      : 'Позиції, яких не було в надісланих файлах: ' + games + '. Лише позиції, без ходів.');
   }
   for (const f of texts) {
-    for (const part of chunks(fs.readFileSync(path.join(dir, f), 'utf8').trim(), 3500)) {
-      await say(part);
-    }
+    await sendFile(path.join(dir, f), /\.html$/i.test(f) ? 'Звіт із картинками: відкрити у браузері' : 'Звіт');
   }
   console.log('sent files: ' + files.length + ', reports: ' + texts.length);
 }
@@ -460,7 +454,7 @@ async function main() {
   }
 }
 
-module.exports = { buildReport, checkPdf, chunks };
+module.exports = { buildReport, checkPdf, writeReport };
 
 if (require.main === module) {
   main().catch((e) => {

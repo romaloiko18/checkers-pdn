@@ -352,4 +352,13 @@ test('problem notation: king capture with two stopping squares is one move', () 
   assert.strictEqual(p.error, null, JSON.stringify(p.error));
 });
 
+test('a misread board is recognised as impossible', () => {
+  const { impossible } = require('./tools/sane.js');
+  assert.strictEqual(impossible(R.fromFEN('W:Wc3,Kd8:Bf6,Kc1'), 8), '');
+  assert.ok(impossible(R.fromFEN('W:Wc3,d8:Bf6'), 8));
+  assert.ok(impossible(R.fromFEN('W:W:Bg5'), 8));
+  assert.ok(impossible(R.fromFEN('W:Wa1,c1,e1,g1,b2,d2,f2,h2,a3,c3,e3,g3,b4:Bf6'), 8));
+  assert.strictEqual(impossible(R.intl.fromFEN('W:W50,K1:B6,K46'), 10), '');
+});
+
 console.log('\n' + passed + ' passed');

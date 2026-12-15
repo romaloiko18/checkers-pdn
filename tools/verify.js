@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const R = require('../rules.js');
+const { impossible } = require('./sane.js');
 
 function tokenize(body) {
   const tokens = [];
@@ -51,6 +52,10 @@ function checkGame(tags, body, problems) {
   // stack of { pos: position now, before: position before the last move }
   // GameType 20 = international 10x10 (squares 1-50), 25 = Russian 8x8
   const E = tags.GameType === '20' ? R.intl : R;
+  const wrong = impossible(E.fromFEN(fen), tags.GameType === '20' ? 10 : 8);
+  if (wrong) {
+    problems.push('такої позиції не буває: ' + wrong);
+  }
   const stack = [{ pos: E.fromFEN(fen), before: null }];
   let result = null;
   for (const tk of tokens) {

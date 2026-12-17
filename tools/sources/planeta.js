@@ -41,7 +41,7 @@ function parseXml(xml) {
     } else {
       const text = decodeEntities(m[11]);
       if (text.trim()) {
-        texts.push({ top: offset + Number(m[7]), left: Number(m[8]), width: Number(m[9]), text });
+        texts.push({ top: offset + Number(m[7]), left: Number(m[8]), width: Number(m[9]), text, linked: /<a\s/.test(m[11]) });
       }
     }
   }
@@ -223,13 +223,20 @@ function topicTitle(texts) {
   return best.text;
 }
 
+// A date in the text that only points at an old post ("вариация Ср Июн 27, 2018 9:22 am planet-ka...",
+// "см.Сб Мар 10, 2018 7:04 am", a date with a link) does not start a post or a quote.
+function isDateReference(t) {
+  const around = t.text.replace(DATE_RE, ' ');
+  return t.linked || /planet-ka|forum2x2/.test(around) || /(?:^|\s)(?:см|в|от)(?:[.\s]|$)|[а-яё]{4}/.test(around);
+}
+
 // -> { topic, posts: [{ date, top, bottom, lines, diagrams: [{ src, top, left, author, authorRaw }] }] }
 function parseDocument(xml, isDiagram) {
   const { texts, images } = parseXml(xml);
   const topic = topicTitle(texts);
   const topicAuthor = topic ? formatAuthors(topic.match(AUTHOR_RE)[1]) : '';
   const heads = texts
-    .filter((t) => DATE_RE.test(t.text) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text))
+    .filter((t) => DATE_RE.test(t.text) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text) && !isDateReference(t))
     .sort((a, b) => a.top - b.top);
   const diagrams = images.filter(isDiagram).sort((a, b) => a.top - b.top || a.left - b.left);
   const end = Math.max(0, ...texts.map((t) => t.top), ...images.map((i) => i.top)) + 1;
@@ -284,6 +291,7 @@ const STYLES = [
   { name: 'wood, blue and white men', empty: [171, 85, 0], white: [241, 241, 219], black: [53, 53, 77] },
   { name: 'amber', empty: [188, 119, 30], white: [236, 236, 218], black: [87, 87, 105] },
   { name: 'gray, brown and cream men', empty: [168, 176, 184], white: [240, 228, 195], black: [110, 69, 50] },
+  { name: 'lilac, orange and black men (toernooibase applet)', empty: [152, 160, 192], white: [231.6, 178.3, 104.3], black: [85.2, 78.8, 66.6] },
 ];
 const DARK_CORNER = { x: 1, y: CELL_PX + 1 }; // corner of a7, a dark square: the board colour even under a man
 
@@ -444,6 +452,46 @@ function cleanText(text) {
   return t;
 }
 
+// Short solutions of 10x10 problems: "12, 1, 18, 4 +", "17-12, 3(34 A), 43, 12(18 B), 37, 45+" with
+// "A(17), 21, 50+" on the next line. Side solutions found by a checker are flaws of the problem,
+// not its solution: lines with "ЧПР" / "ППР" / "ПР", "и т.д." or a choice with "или", and parts in [ ].
+// Moves inside a sentence ("без 11 после 32-28(37) 8(48) =") speak about something else: a solution
+// opens its line, only "Решение:" or "№1" may stand before it.
+const NUMERIC_MOVE = '\\d{1,2}(?:[-:xх]\\d{1,2})*[!?]*';
+const NUMERIC_RUN = new RegExp('(?:[A-DАВС]\\d?\\s*\\(\\s*)?' + NUMERIC_MOVE + '(?:[\\s,()/]|' + NUMERIC_MOVE + '|[A-Da-dАВСавс]\\d?(?=\\s*[)(]))*(?:\\.{3}\\s*(?:[+=](?!>))?|[+=](?!>))', 'g');
+
+function findNumericSolutions(lines) {
+  const out = [];
+  let previous = -2; // index of the line the last solution came from
+  lines.forEach((line, i) => {
+    if (/П[РP](?![а-яё])|п\/р|Лег\.|и т\.\s?д|\sили\s|https?:|Белые|[Чч][её]рные/.test(line)) {
+      return;
+    }
+    const text = line.replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\[[^\]]*\]/g, ' ')
+      // a reference between the last move and "+": "2 - (Каналеяс - Гуерро - Тимонеда)+"
+      .replace(/\s-\s*\([^()]*[а-яё]{3}[^()]*\)\s*(?=[+=])/g, '');
+    for (const m of text.matchAll(NUMERIC_RUN)) {
+      const before = text.slice(0, m.index);
+      const run = m[0].trim();
+      const label = before.replace(/Решение\s*:?|№\s*\d+\.?/g, '').replace(new RegExp(NUMERIC_RUN.source, 'g'), '');
+      const loneExcerpt = /^\d{1,2}\s*\.{3}$/.test(run);
+      if (/[\dA-Za-zА-Яа-яё%(]/.test(label) || loneExcerpt) {
+        continue;
+      }
+      const isVariation = /^[A-DАВС]\d?\s*\(/.test(run);
+      if (isVariation && out.length > 0 && i - previous <= 1) {
+        out[out.length - 1] += ' ' + run;
+      } else if (!isVariation) {
+        out.push(run);
+      } else {
+        continue;
+      }
+      previous = i;
+    }
+  });
+  return out;
+}
+
 const TRANSLIT = {
   'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k',
   'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'kh', 'ц': 'ts',
@@ -497,5 +545,5 @@ const FIXES = [
 
 module.exports = {
   fileBase, MANUAL, FIXES,
-  id: 'planeta', parseDocument, readBoard, isDiagramImage, cleanText, formatAuthors, eventName, DATE_RE,
+  id: 'planeta', findNumericSolutions, parseDocument, readBoard, isDiagramImage, cleanText, formatAuthors, eventName, DATE_RE,
 };

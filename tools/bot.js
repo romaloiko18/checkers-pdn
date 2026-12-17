@@ -204,7 +204,13 @@ function convert(dir) {
   const report = reportTools.load(path.join(out, base, 'meta', 'report.json'));
   const counts = reportTools.totals(report);
   const unread = report.reduce((n, run) => n + run.items.filter((i) => i.unread).length, 0);
-  return { zip: path.join(out, zip), report, verify, clean: /проблем 0\s*$/.test(verify), total: counts.total - unread, unread, ok: counts.ok };
+  return { zip: path.join(out, zip), report, verify, clean: /проблем 0\s*$/.test(verify) && gamesInFiles(verify) === counts.total - unread, total: counts.total - unread, unread, ok: counts.ok };
+}
+
+// "Разом: партій 280, ..." -> 280: must equal the number of positions in the report, or some were lost.
+function gamesInFiles(verify) {
+  const m = verify.match(/партій (\d+)/);
+  return m ? Number(m[1]) : -1;
 }
 
 function rejectionKind(item, acceptedTexts) {
@@ -362,7 +368,7 @@ async function run() {
     const result = convert(dir);
     console.log('positions: ' + result.total + ', with solution: ' + result.ok + ', verify clean: ' + result.clean);
     if (!result.clean || result.total === 0) {
-      const why = result.total === 0 ?'жодної позиції не розпізнано' : 'перевірка ходів знайшла помилки (' + result.verify + ')';
+      const why = result.total === 0 ?'жодної позиції не розпізнано' : 'перевірка не пройшла: у звіті позицій ' + result.total + ', у файлах — ' + result.verify;
       await say('Не вийшло: ' + why + '. Файли не надсилаю.');
       process.exitCode = 1;
       return;
@@ -409,7 +415,8 @@ async function send(folder) {
   if (files.length === 0) {
     throw new Error('send: no .pdn in the folder');
   }
-  const base = 'Shkludov-' + path.basename(dir);
+  const name = path.basename(dir);
+  const base = /^missing-/.test(name) ? 'Shkludov-' + name : name;
   const out = fs.mkdtempSync(path.join(WORK_ROOT, 'send-'));
   fs.mkdirSync(path.join(out, base, 'pdn'), { recursive: true });
   let games = 0;

@@ -484,7 +484,49 @@
     return /(^|[\s,])[a-h]?[a-h][1-8][!?]*(?=[\s,+=]|$)/.test(t);
   }
 
+  // 10x10 short record: "17-12, 3(34 A), 43, 12(18 B), 37, 45+ A(17), 21, 50+".
+  // Same grammar as the 8x8 one, a move is a destination square or "from-to".
+  function tokenizeNumericProblem(text) {
+    const t = String(text)
+      .replace(/[АВСД]/g, (ch) => CYR_UPPER[ch])
+      .replace(/[x×]/g, ':')
+      .replace(/[–—]/g, '-')
+      .replace(/(\d[!?]*)\s+((?:[A-D]\d?)+|[a-d])(?=\s*\))/g, (m, mv, mark) => mv + mark.toUpperCase());
+    const moveRe = /^(\d{1,2})((?:[-:]\d{1,2})*)([!?]*)([+=])?((?:[A-D]\d?)+)?(?![\dA-Za-z])/;
+    const tokens = [];
+    let i = 0;
+    while (i < t.length) {
+      const ch = t[i];
+      const rest = t.slice(i);
+      const atWordStart = i === 0 || !/[\dA-Za-z]/.test(t[i - 1]);
+      const varName = atWordStart ? /^([A-D]\d?)\s*\(/.exec(rest) : null;
+      const m = atWordStart ? moveRe.exec(rest) : null;
+      if (ch === '(' || ch === ')' || ch === '/') {
+        tokens.push({ type: ch });
+        i++;
+      } else if ((ch === '+' || ch === '=') && tokens.length > 0) {
+        tokens.push({ type: 'term', value: ch });
+        i++;
+      } else if (varName) {
+        tokens.push({ type: 'var', letter: varName[1] });
+        i += varName[1].length;
+      } else if (m && [m[1]].concat(m[2].split(/[-:]/).filter(Boolean)).every((q) => parseSq(q))) {
+        tokens.push({
+          type: 'move', text: m[1] + m[2], from: null, via: [], sq: m[1],
+          rest: m[2].split(/[-:]/).filter(Boolean), ann: m[3] || '', term: m[4] || '', marker: m[5] || '',
+        });
+        i += m[0].length;
+      } else {
+        i++;
+      }
+    }
+    return tokens;
+  }
+
   function tokenizeProblem(text) {
+    if (V.numeric) {
+      return tokenizeNumericProblem(text);
+    }
     const t = String(text)
       .replace(/[авсдефгһн]/g, (ch) => CYR_LOWER[ch])
       .replace(/[АВСД]/g, (ch) => CYR_UPPER[ch])

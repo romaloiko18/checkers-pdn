@@ -361,4 +361,36 @@ test('a misread board is recognised as impossible', () => {
   assert.strictEqual(impossible(R.intl.fromFEN('W:W50,K1:B6,K46'), 10), '');
 });
 
+test('10x10 short record: destinations only, replies, variations', () => {
+  const E = R.intl;
+  const start = E.fromFEN('W:W42,33,34,30,21,17,18:B41,38,26,25,20,7,8');
+  const p = E.playProblem(start, '17-12, 3(34 A), 43, 12(18 B), 37, 45+ A(17), 21, 18-12, 37, 22(45), 50+ B(8 ), 37, 44/49+');
+  assert.strictEqual(p.error, null, JSON.stringify(p.error));
+  assert.deepStrictEqual(p.varErrors, []);
+  assert.strictEqual(p.result, '+');
+  assert.strictEqual(E.auroraMovetext(p.moves.slice(0, 2), 'w', 1), '1. 17-12 38x40');
+  const bad = E.playProblem(start, '17-12, 4(34), 43+');
+  assert.ok(bad.error);
+});
+
+test('planeta: 10x10 solutions are found, flaws and sentences are not', () => {
+  const { findNumericSolutions: find } = require('./tools/sources/planeta.js');
+  assert.deepStrictEqual(find(['Решение: 12, 1, 18, 4 +', 'ППР: 14, 11, 2, 45 +.']), ['12, 1, 18, 4 +']);
+  assert.deepStrictEqual(find(['17-12, 3(34 A), 43, 45+', 'A(17), 21, 50+']), ['17-12, 3(34 A), 43, 45+ A(17), 21, 50+']);
+  assert.strictEqual(find(['21, 31, [10, 5, 47 +] 9, 3, 48 +']).length, 1);
+  assert.ok(!find(['21, 31, [10, 5, 47 +] 9, 3, 48 +'])[0].includes('47'));
+  assert.deepStrictEqual(find(['В этом случае после 32-28(37) 8(48) =.', '9, 3 + или 15, 4 +', 'Лег.: 31(26), 38(32)... =>',
+    'Белые: простые 17, 20; черные: простые 7, 9.']), []);
+});
+
+test('batch: every PDF gets its own .pdn', () => {
+  const { pageNumber, uniqueName } = require('./tools/batch.js');
+  assert.strictEqual(pageNumber('Иван Навроцкий, 2025г_7.pdf'), '07');
+  assert.strictEqual(pageNumber('Петр Шклудов, 2024г-16.pdf'), '16');
+  assert.strictEqual(pageNumber('Петр Шклудов, 2024г.pdf'), null);
+  const taken = new Set();
+  assert.strictEqual(uniqueName('A-2025', taken), 'A-2025.pdn');
+  assert.strictEqual(uniqueName('A-2025', taken), 'A-2025-v2.pdn');
+});
+
 console.log('\n' + passed + ' passed');

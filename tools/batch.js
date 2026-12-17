@@ -34,7 +34,7 @@ function extractPdf(pdf, workDir) {
 }
 
 // Every move of the tree, written as "from x to", must pick one legal move.
-function checkAuroraTree(start, moves) {
+function checkAuroraTree(E, start, moves) {
   const problems = [];
   const walk = (pos, line) => {
     let cur = pos;
@@ -44,9 +44,9 @@ function checkAuroraTree(start, moves) {
         const squares = node.n.split(/[:x-]/);
         const a = squares[0];
         const b = squares[squares.length - 1];
-        const legal = R.generateMoves(from);
+        const legal = E.generateMoves(from);
         const sameEnds = legal.filter((x) => x.path[0] === a && x.path[x.path.length - 1] === b);
-        const exact = legal.find((x) => R.notation(x) === node.n);
+        const exact = legal.find((x) => E.notation(x) === node.n);
         if (!exact) {
           problems.push('хід ' + node.n + ' нелегальний');
           return null;
@@ -55,7 +55,7 @@ function checkAuroraTree(start, moves) {
         if (outcomes.size > 1) {
           problems.push('взяття ' + a + 'x' + b + ' має ' + outcomes.size + ' маршрути з різним результатом');
         }
-        return R.applyMove(from, exact);
+        return E.applyMove(from, exact);
       };
       for (const v of m.vars || []) {
         walk(cur, v);
@@ -151,8 +151,18 @@ function countInferred(moves) {
 }
 
 function pageNumber(file) {
-  const m = path.basename(file, '.pdf').match(/-(\d+)$/);
+  const m = path.basename(file, '.pdf').match(/[-_ ](\d{1,3})$/);
   return m ? m[1].padStart(2, '0') : null;
+}
+
+// Every PDF gets its own .pdn: a name already taken would overwrite the positions of another PDF.
+function uniqueName(base, taken) {
+  let name = base + '.pdn';
+  for (let n = 2; taken.has(name.toLowerCase()); n++) {
+    name = base + '-v' + n + '.pdn';
+  }
+  taken.add(name.toLowerCase());
+  return name;
 }
 
 function processPdf(pdf, source, workRoot) {
@@ -181,6 +191,13 @@ function processPdf(pdf, source, workRoot) {
   for (const post of doc.posts) {
     const text = source.cleanText(post.lines.map((l) => l.text).join('\n'));
     const candidates = R.findSolutions(text);
+    // Solutions of 10x10 boards are written in numbers and are tried only on 10x10 boards.
+    const numeric = new Set();
+    const findNumeric = source.findNumericSolutions || (() => []);
+    for (const cand of findNumeric(post.lines.map((l) => l.text))) {
+      numeric.add(candidates.length);
+      candidates.push(cand);
+    }
     // Corrected readings of known author slips: extra candidates after the original ones.
     const fixOf = {};
     for (const fix of source.FIXES || []) {
@@ -227,6 +244,9 @@ function processPdf(pdf, source, workRoot) {
       const loose = [];
       const partial = [];
       candidates.forEach((cand, ci) => {
+        if (numeric.has(ci) !== (board.size === 10)) {
+          return;
+        }
         const mine = listed.has(d) ? listed.get(d).includes(ci) : !reserved.has(ci);
         if (!mine) {
           return;
@@ -308,10 +328,12 @@ function processPdf(pdf, source, workRoot) {
         continue;
       }
       if (b.board.size === 10) {
-        // Board is read; solutions of 10x10 problems come in numbers (35-49 32x43),
-        // and this source so far gives them only as a screenshot.
+        // a solution that plays through on another diagram of the post is not this one's
+        b.partial = b.partial.filter((x) => !boards.some((o) => o !== b && o.plays.some((y) => y.ci === x.ci)));
+      }
+      if (b.board.size === 10 && b.plays.length === 0 && b.partial.length === 0) {
         item.status = 'fail';
-        item.notes.push('дошка 10×10 прочитана, але розв’язку текстом (числами) у пості немає');
+        item.notes.push('дошка 10×10 прочитана, але ' + (numeric.size > 0 ? 'жоден розв’язок з поста на ній не програється' : 'розв’язку текстом (числами) у пості немає'));
         continue;
       }
       if (b.plays.length === 0) {
@@ -418,7 +440,7 @@ function processPdf(pdf, source, workRoot) {
       if (inferred > 0) {
         item.review.push('автор не уточнив хід (' + inferred + ') — узято той, з яким решта розв’язку програється');
       }
-      const problems = checkAuroraTree(b.pos, pick.p.moves);
+      const problems = checkAuroraTree(b.E, b.pos, pick.p.moves);
       if (problems.length > 0) {
         item.status = 'notation';
         item.source = pick.cand;
@@ -434,8 +456,8 @@ function processPdf(pdf, source, workRoot) {
       }
       item.status = 'ok';
       item.source = pick.cand;
-      item.movetext = R.auroraMovetext(pick.p.moves, b.pos.turn, 1);
-      item.pdn = R.toAuroraPDN({
+      item.movetext = b.E.auroraMovetext(pick.p.moves, b.pos.turn, 1);
+      item.pdn = b.E.toAuroraPDN({
         start: b.pos, moves: pick.p.moves, result, white: item.author, event: doc.event, date: item.date,
       });
     }
@@ -515,6 +537,8 @@ function reviewHtml(runs) {
     + body + '</html>';
 }
 
+module.exports = { pageNumber, uniqueName };
+
 function main() {
   const args = parseArgs(process.argv);
   if (!args.source || !args.in || !args.out) {
@@ -531,10 +555,11 @@ function main() {
     .sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }));
   const runs = [];
   const summary = [];
+  const outNames = new Set();
   for (const f of pdfs) {
     const run = processPdf(path.join(args.in, f), source, workRoot);
     const page = pageNumber(f);
-    run.outName = source.fileBase(run.doc.topic) + (page ? '-' + page : '') + '.pdn';
+    run.outName = uniqueName(source.fileBase(run.doc.topic) + (page ? '-' + page : ''), outNames);
     const games = run.items.map((i) => i.pdn);
     if (!bundle) {
       // One folder to send: <base>/pdn (files for Aurora) and <base>/meta (review, report).
@@ -569,4 +594,6 @@ function main() {
   console.log('folder: ' + path.join(args.out, bundle) + '  zip: ' + zip);
 }
 
-main();
+if (require.main === module) {
+  main();
+}

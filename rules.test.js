@@ -383,6 +383,25 @@ test('planeta: 10x10 solutions are found, flaws and sentences are not', () => {
     'Белые: простые 17, 20; черные: простые 7, 9.']), []);
 });
 
+test('planeta: a bare line of numbers is a solution, a wrapped list of pieces is not', () => {
+  const { findNumericSolutions: find } = require('./tools/sources/planeta.js');
+  assert.deepStrictEqual(find(['41 16 22 18 11 2 45.']), ['41, 16, 22, 18, 11, 2, 45 ...']);
+  assert.deepStrictEqual(find(['30-24 17 3 20 24 46.']), ['30-24, 17, 3, 20, 24, 46 ...']);
+  assert.deepStrictEqual(find(['Белые: простые 17, 20; черные: простые 7, 9, 13,', '15, 26, 32, 35, 37, 38, 44.']), []);
+  assert.deepStrictEqual(find(['12, 13, 14, 18, 19, 36, 41, 44.']), []);
+});
+
+test('planeta: full game records with a variation', () => {
+  const { findGameRecords: find } = require('./tools/sources/planeta.js');
+  assert.deepStrictEqual(find(['Mon Aug 07, 2023 02:34', '1.de5 f:d4 2.hg7 fh6 3.df8 bb4 4 a:g3 h:f2 5.bc3 ! d:b2 Vp1',
+    '6.fe7 a:c5 7.e:g5 h:f4 8.g:g5 x', 'Vp1 5...a:c5 6.f:a3 d:b2 7.a:g5 h:f4 8.g:g5 x']),
+  ['de5 (fd4), hg7 (fh6), df8 (bb4), ag3 (hf2), bc3 (db2 D), fe7 (ac5), eg5 (hf4), gg5+ D(ac5), fa3 (db2), ag5 (hf4), gg5+']);
+  assert.deepStrictEqual(find(['1.ef8 h:f2 2.bc3 3.ab6 4.fg5 5.g:g5 x']), ['ef8 (hf2), bc3, ab6, fg5, gg5+']);
+  assert.deepStrictEqual(find(['1. d4-e5 d6:d2 2. e1:a1 g5-f4  3. f2-g3 f4-e3 4. g3-f4', 'Во-первых, ничейная позиция. e5(d4)...=.']),
+    ['de5 (dd2), ea1 (gf4), fg3 (fe3), gf4 ...']);
+  assert.deepStrictEqual(find(['А вдруг 1. это не ход']), []);
+});
+
 test('batch: every PDF gets its own .pdn', () => {
   const { pageNumber, uniqueName } = require('./tools/batch.js');
   assert.strictEqual(pageNumber('Иван Навроцкий, 2025г_7.pdf'), '07');

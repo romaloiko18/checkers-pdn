@@ -460,10 +460,113 @@ function cleanText(text) {
 const NUMERIC_MOVE = '\\d{1,2}(?:[-:xх]\\d{1,2})*[!?]*';
 const NUMERIC_RUN = new RegExp('(?:[A-DАВС]\\d?\\s*\\(\\s*)?' + NUMERIC_MOVE + '(?:[\\s,()/]|' + NUMERIC_MOVE + '|[A-Da-dАВСавс]\\d?(?=\\s*[)(]))*(?:\\.{3}\\s*(?:[+=](?!>))?|[+=](?!>))', 'g');
 
+// A whole line of moves with no ending: "41 16 22 18 11 2 45.", "9,3,38(37),26,44.". It stops where
+// the author stopped ("..." = open end). A wrapped list of pieces ("15, 26, 32, 35.") looks the same:
+// its squares only grow, or the line above is an unfinished "Белые: ... черные: ...".
+const BARE_LINE = /^\s*\d{1,2}(?:-\d{1,2})?(?:\s*\(\d{1,2}\))?(?:[\s,]+\d{1,2}(?:-\d{1,2})?(?:\s*\(\d{1,2}\))?){4,}\s*\.?\s*$/;
+
+function bareNumericLine(line, lineAbove) {
+  if (!BARE_LINE.test(line)) {
+    return null;
+  }
+  const squares = line.match(/\d+/g).map(Number);
+  const isPieceList = squares.every((q, i) => i === 0 || q > squares[i - 1]);
+  const continuesList = /Белые|[Чч][её]рные/.test(lineAbove || '') && /[\d,]\s*$/.test(lineAbove);
+  if (isPieceList || continuesList) {
+    return null;
+  }
+  return line.replace(/\.\s*$/, '').trim().replace(/\s+\(/g, '(').split(/[\s,]+/).join(', ') + ' ...';
+}
+
+// A full game record of an 8x8 problem, both sides written: "1.de5 f:d4 2.hg7 fh6 ... 8.g:g5 x",
+// with a variation below ("Vp1 5...a:c5 6.f:a3 d:b2 ... x"). Turned into the short notation the
+// solver reads: "de5 (fd4), hg7 (fh6), ... gg5+ D(ac5), ...". With no "x" at the end it stays open ("...").
+const RECORD_MOVE = /(?:([a-h])[1-8]?\s?[-:]?\s?)?([a-h][1-8])/y;
+const RECORD_LABELS = { 'Vp1': 'D', 'Vp2': 'C', 'А': 'A', 'В': 'B' };
+
+function readRecord(part) {
+  const letterOf = (name) => RECORD_LABELS[name] || name;
+  const branches = [{ name: null, moves: [], marks: [], end: '', lastEnd: 0 }];
+  let i = 0;
+  while (i < part.length) {
+    const branch = branches[branches.length - 1];
+    const rest = part.slice(i);
+    const wordStart = i === 0 || !/[A-Za-zА-Яа-яё]/.test(part[i - 1]);
+    const opens = wordStart && /^(Vp\d|[A-DАВ])\s*\d+\s*\.{3}/.exec(rest);
+    const mark = wordStart && /^(Vp\d|[A-DАВ])(?![A-Za-zА-Яа-яё])/.exec(rest);
+    const ends = wordStart && /^[xхXХ](?=\s|$)/.test(rest);
+    RECORD_MOVE.lastIndex = i;
+    const move = wordStart && !branch.end ? RECORD_MOVE.exec(part) : null;
+    if (opens) {
+      branches.push({ name: letterOf(opens[1]), moves: [], marks: [], end: '', lastEnd: i + opens[0].length });
+      i += opens[0].length;
+    } else if (mark && !branch.end && branch.moves.length > 0) {
+      branch.marks[branch.moves.length - 1] = letterOf(mark[1]);
+      i += mark[0].length;
+    } else if (ends) {
+      branch.end = '+';
+      i++;
+    } else if (move) {
+      const between = part.slice(branch.lastEnd, i);
+      const numbered = /\d\s*\.\s*$/.test(between);
+      const before = branch.moves[branch.moves.length - 1];
+      const startsBlack = branch.name !== null;
+      // a number in front = White moves; White twice in a row = the forced reply is left out
+      const black = !numbered && (before ? !before.black : startsBlack);
+      branch.moves.push({ text: (move[1] || '') + move[2], black, numbered, afterProse: /[а-яё]{3}/.test(between) });
+      i += move[0].length;
+      branch.lastEnd = i;
+    } else {
+      i++;
+    }
+  }
+  // With no "x" the text goes on after the record, and squares named there are not its moves.
+  for (const b of branches.filter((x) => !x.end)) {
+    const last = b.moves.map((m) => m.numbered).lastIndexOf(true);
+    const reply = b.moves[last + 1];
+    b.moves.length = Math.min(b.moves.length, last + (reply && !reply.afterProse ? 2 : 1));
+  }
+  return branches;
+}
+
+function writeRecordBranch(b) {
+  const body = b.moves.map((m, n) => {
+    const next = b.moves[n + 1];
+    const comma = next && !next.black ? ',' : '';
+    const mark = b.marks[n] ? ' ' + b.marks[n] : '';
+    return (m.black ? '(' + m.text + mark + ')' : m.text) + comma;
+  }).join(' ');
+  return (b.name || '') + body + (b.end || ' ...');
+}
+
+function findGameRecords(lines) {
+  const latin = { 'а': 'a', 'в': 'b', 'с': 'c', 'д': 'd', 'е': 'e' };
+  const text = ('\n' + lines.join('\n'))
+    .replace(/[авсде](?=[1-8])/g, (ch) => latin[ch])
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^()]*[а-яё]{3}[^()]*\)/g, ' ');
+  const out = [];
+  for (const part of text.split(/(?:^|\s)(?=1\.\s*[a-h])/).slice(1)) {
+    const [main, ...others] = readRecord(part);
+    if (main.moves.length < 6 || !/\s2\.\s*[a-h]/.test(part)) {
+      continue;
+    }
+    const side = others.filter((b) => main.marks.includes(b.name) && b.moves.length > 0);
+    main.marks = main.marks.map((name) => (side.some((b) => b.name === name) ? name : undefined));
+    out.push([main, ...side].map(writeRecordBranch).join(' '));
+  }
+  return out;
+}
+
 function findNumericSolutions(lines) {
   const out = [];
   let previous = -2; // index of the line the last solution came from
   lines.forEach((line, i) => {
+    const bare = bareNumericLine(line, lines[i - 1]);
+    if (bare) {
+      out.push(bare);
+      return;
+    }
     if (/П[РP](?![а-яё])|п\/р|Лег\.|и т\.\s?д|\sили\s|https?:|Белые|[Чч][её]рные/.test(line)) {
       return;
     }
@@ -541,9 +644,10 @@ const FIXES = [
   { was: 'b8(ab4), c5, a7(f4)', now: 'b8(ab4), b8:d6, a7(f4)', note: 'в автора «c5» — такий хід неможливий; узято взяття дамкою b8:d6, єдине, з яким решта розв’язку програється' },
   { was: 'h8, d5(h2)', now: 'h8, d4(h2)', note: 'в автора «d5» — це світле поле; узято d4' },
   { was: 'c3, c3, c7(c3), f4(b2 A)', now: 'c3, c3, b8(c3), f4(b2 A)', note: 'в автора «c7» — такий хід неможливий; узято a7-b8, єдиний, з яким решта розв’язку програється' },
+  { numeric: true, was: '7, 439 +', now: '7, 43-39 +', note: 'у джерелі «439» — цифри злиплися; прочитано як 43-39, з цим ходом розв’язок програється' },
 ];
 
 module.exports = {
   fileBase, MANUAL, FIXES,
-  id: 'planeta', findNumericSolutions, parseDocument, readBoard, isDiagramImage, cleanText, formatAuthors, eventName, DATE_RE,
+  id: 'planeta', findNumericSolutions, findGameRecords, parseDocument, readBoard, isDiagramImage, cleanText, formatAuthors, eventName, DATE_RE,
 };

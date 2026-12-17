@@ -194,14 +194,27 @@ function processPdf(pdf, source, workRoot) {
     // Solutions of 10x10 boards are written in numbers and are tried only on 10x10 boards.
     const numeric = new Set();
     const findNumeric = source.findNumericSolutions || (() => []);
-    for (const cand of findNumeric(post.lines.map((l) => l.text))) {
+    const fixOf = {};
+    const numericFixes = (source.FIXES || []).filter((f) => f.numeric);
+    const numericLines = post.lines.map((l) => numericFixes.reduce((t, f) => t.split(f.was).join(f.now), l.text));
+    for (const cand of findNumeric(numericLines)) {
+      const fix = numericFixes.find((f) => cand.includes(f.now) && text.includes(f.was));
+      if (fix) {
+        fixOf[candidates.length] = fix;
+      }
       numeric.add(candidates.length);
       candidates.push(cand);
     }
+    // Full game records (both sides written) say more than an excerpt of the same post.
+    const records = new Set();
+    const findRecords = source.findGameRecords || (() => []);
+    for (const cand of findRecords(post.lines.map((l) => l.text))) {
+      records.add(candidates.length);
+      candidates.push(cand);
+    }
     // Corrected readings of known author slips: extra candidates after the original ones.
-    const fixOf = {};
     for (const fix of source.FIXES || []) {
-      if (!text.includes(fix.was)) {
+      if (fix.numeric || !text.includes(fix.was)) {
         continue;
       }
       for (const cand of R.findSolutions(text.split(fix.was).join(fix.now))) {
@@ -377,7 +390,7 @@ function processPdf(pdf, source, workRoot) {
       } else if (sharedFull.length > 0) {
         pool = sharedFull;
       }
-      const pick = pool.find((x) => countInferred(x.p.moves) === 0) || pool[0];
+      const pick = pool.find((x) => records.has(x.ci)) || pool.find((x) => countInferred(x.p.moves) === 0) || pool[0];
       // "c5+" alone, fitting several diagrams of the post: nothing ties it to this one.
       const fitsElsewhere = boards.some((o) => o !== b && o.plays.some((x) => x.ci === pick.ci));
       if (pick.p.oneMoveClosed && fitsElsewhere) {

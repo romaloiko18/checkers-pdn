@@ -697,13 +697,14 @@
 [Site ""]
 [Round ""]
 [Date "2025.3.15"]
-[Result "*"]
+[Result "1-0"]
 [GameType "25"]
 [Setup "1"]
 [FEN "W:Wg1,b2,d4,a5,c5,b6,d6,h6,c7:Bd2,f2,e3,h4,f6,a7,e7,b8,f8."]
 
-{ Лише позиція: хід білих «d4» неможливий. У джерелі: 02:34 1.de5 f:d4
-2.hg7 fh6 3.df8 bb4 } *
+1. d4-e5 f6xd4 2. h6-g7 f8xh6 3. d6xf8 b8xb4 4. a5xg3 h4xf2 5. b2-c3 d4xb2
+( a7xc5 6. f8xa3 d4xb2 7. a3xg5 h6xf4 8. g1xg5 ) 6. f8-e7 a7xc5 7. e7xg5
+h6xf4 8. g1xg5 1-0
 
 [White "Навроцкий И."]
 [Black ""]
@@ -711,13 +712,12 @@
 [Site ""]
 [Round ""]
 [Date "2025.3.15"]
-[Result "*"]
+[Result "1-0"]
 [GameType "25"]
 [Setup "1"]
 [FEN "W:Wg1,b2,g3,a5,e7:Be3,d4,h4,h6,a7,g7."]
 
-{ Лише позиція: хід білих «f2» неможливий. У джерелі: 1.ef8 h:f2 2.bc3
-3.ab6 4.fg5 5.g:g5 } *
+1. e7-f8 h4xf2 2. b2-c3 d4xb2 3. a5-b6 a7xc5 4. f8xg5 h6xf4 5. g1xg5 1-0
 
 [White "Навроцкий И."]
 [Black ""]

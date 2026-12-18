@@ -230,11 +230,22 @@ function isDateReference(t) {
   return t.linked || /planet-ka|forum2x2/.test(around) || /(?:^|\s)(?:см|в|от)(?:[.\s]|$)|[а-яё]{4}/.test(around);
 }
 
+// Topic without "Name, 2022 г." ("Re: Шклудов (перенос с ШВР - тема ...)"): the surname in front of the bracket.
+function forumTopicAuthor(texts) {
+  for (const t of texts) {
+    const m = t.text.match(/^\s*Re:\s*((?:[А-ЯЁ][а-яё]+\s)?[А-ЯЁ][а-яё]{3,})\s*\(/);
+    if (m) {
+      return formatOneAuthor(m[1]);
+    }
+  }
+  return '';
+}
+
 // -> { topic, posts: [{ date, top, bottom, lines, diagrams: [{ src, top, left, author, authorRaw }] }] }
 function parseDocument(xml, isDiagram) {
   const { texts, images } = parseXml(xml);
   const topic = topicTitle(texts);
-  const topicAuthor = topic ? formatAuthors(topic.match(AUTHOR_RE)[1]) : '';
+  const topicAuthor = topic ? formatAuthors(topic.match(AUTHOR_RE)[1]) : forumTopicAuthor(texts);
   const heads = texts
     .filter((t) => DATE_RE.test(t.text) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text) && !isDateReference(t))
     .sort((a, b) => a.top - b.top);

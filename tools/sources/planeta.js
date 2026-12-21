@@ -178,7 +178,7 @@ function formatAuthors(caption) {
 
 // Topic title "Петр Шклудов, 2022г." -> event "Планета Петр Шклудов 2022"
 function eventName(topicTitle) {
-  return 'Планета ' + topicTitle.replace(/,?\s*(\d{4})\s*г\.?\s*$/, ' $1').trim();
+  return 'Планета ' + topicTitle.replace(/,?\s*(\d{4})\s*г\.?\s*$/, ' $1').replace(/\s+-\s+/, ' ').trim();
 }
 
 // Lines of the main column between two vertical positions.
@@ -242,11 +242,43 @@ function forumTopicAuthor(texts) {
   return '';
 }
 
+// The forum heading: the most common "Re: <topic>" line of the posts.
+function forumHeading(texts) {
+  const counts = new Map();
+  for (const t of texts) {
+    const m = t.text.match(/^\s*Re:\s*(.+?)\s*$/);
+    if (m) {
+      counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+    }
+  }
+  let best = '';
+  for (const [line, n] of counts) {
+    if (!best || n > counts.get(best)) {
+      best = line;
+    }
+  }
+  return best;
+}
+
+// Heading that is not "Name, 2022 г." ("Александр Власенко - 64", "C.Юшкевич"): the name before " - " or "(".
+function headingAuthor(heading) {
+  const m = heading.match(/^([А-ЯЁA-Z]\.\s*[А-ЯЁ][а-яё]{3,}|(?:[А-ЯЁ][а-яё]+\s)?[А-ЯЁ][а-яё]{3,})\s*(?:\(|\s-\s|$)/);
+  return m ? formatOneAuthor(m[1]) : '';
+}
+
 // -> { topic, posts: [{ date, top, bottom, lines, diagrams: [{ src, top, left, author, authorRaw }] }] }
 function parseDocument(xml, isDiagram) {
   const { texts, images } = parseXml(xml);
-  const topic = topicTitle(texts);
-  const topicAuthor = topic ? formatAuthors(topic.match(AUTHOR_RE)[1]) : forumTopicAuthor(texts);
+  // A caption quoted inside a post ("П.Шклудов, 2024г." in Власенко's topic) must not win over the forum heading.
+  const heading = forumHeading(texts);
+  const fromHeading = heading && !AUTHOR_RE.test(heading) ? headingAuthor(heading) : '';
+  const topic = fromHeading ? heading : topicTitle(texts);
+  let topicAuthor = forumTopicAuthor(texts);
+  if (fromHeading) {
+    topicAuthor = fromHeading;
+  } else if (topic) {
+    topicAuthor = formatAuthors(topic.match(AUTHOR_RE)[1]);
+  }
   const heads = texts
     .filter((t) => DATE_RE.test(t.text) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text) && !isDateReference(t))
     .sort((a, b) => a.top - b.top);

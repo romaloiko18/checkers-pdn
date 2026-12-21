@@ -451,10 +451,14 @@ function cleanText(text) {
   // Other writers of the forum end a solution with "X" / "X." instead of "+":
   // "f4 (c3) c1 X.", "d2 ... X."
   const joined = text
+    // A reference in square brackets inside a solution, maybe wrapped:
+    // "f8 [А. Лукьянов, Белорусская нива, 19-02-2011] (e3), h6(f2)". The moves go on after it.
+    .replace(/\s*\[[^\]\n]*(?:\n[^\]\n]*)?\]/g, ' ')
     .replace(/([a-hс][1-8][!?]*)\s+(\.{3}|…)/g, '$1$2') // "d2 ... X." -> "d2... X."
     // "g7...X. Варианты рассмотрите самостоятельно." — the sentence after the ending is not part of the solution
     .replace(/((?:\.{3}|…)\s*[XХ])\.[ \t]+(?=[А-ЯЁ])/g, '$1.\n')
-    .replace(/([a-hс][1-8][!?]*|\)|\.{3}|…)\s*[XХ]\.?(?=\s|$)/gm, '$1+')
+    // Lowercase too: "e3(h2), g1x." (a capture "a3xc5" has a square after the x and stays)
+    .replace(/([a-hс][1-8][!?]*|\)|\.{3}|…)\s*[XХxх]\.?(?=\s|$)/gm, '$1+')
     // A reference wrapped after the name: "d8 – А.Буткевич,\n1975г. - (c1 A)"
     .replace(/(\s[-–—]\s+[^\n–—-]{2,40},)[ \t]*\n\s*(?=\d{4}\s*г?\.?\s*[-–—])/g, '$1 ')
     .replace(/…/g, '...')

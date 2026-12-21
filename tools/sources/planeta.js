@@ -230,10 +230,11 @@ function isDateReference(t) {
   return t.linked || /planet-ka|forum2x2/.test(around) || /(?:^|\s)(?:см|в|от)(?:[.\s]|$)|[а-яё]{4}/.test(around);
 }
 
-// Topic without "Name, 2022 г." ("Re: Шклудов (перенос с ШВР - тема ...)"): the surname in front of the bracket.
+// Topic without "Name, 2022 г.": the name in front of the bracket ("Re: Шклудов (перенос с ШВР - тема ...)")
+// or the whole topic when it is just a name ("Re: C.Юшкевич", Latin or Cyrillic initial).
 function forumTopicAuthor(texts) {
   for (const t of texts) {
-    const m = t.text.match(/^\s*Re:\s*((?:[А-ЯЁ][а-яё]+\s)?[А-ЯЁ][а-яё]{3,})\s*\(/);
+    const m = t.text.match(/^\s*Re:\s*([А-ЯЁA-Z]\.\s*[А-ЯЁ][а-яё]{3,}|(?:[А-ЯЁ][а-яё]+\s)?[А-ЯЁ][а-яё]{3,})\s*(?:\(|$)/);
     if (m) {
       return formatOneAuthor(m[1]);
     }

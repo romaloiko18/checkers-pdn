@@ -10,6 +10,8 @@
 const MONTHS = { 'Янв': 1, 'Фев': 2, 'Мар': 3, 'Апр': 4, 'Май': 5, 'Июн': 6, 'Июл': 7, 'Авг': 8, 'Сен': 9, 'Окт': 10, 'Ноя': 11, 'Дек': 12 };
 const DATE_RE = /(?:Пн|Вт|Ср|Чт|Пт|Сб|Вс)\s+(Янв|Фев|Мар|Апр|Май|Июн|Июл|Авг|Сен|Окт|Ноя|Дек)\s+(\d{1,2}),\s+(\d{4})\s+\d{1,2}:\d{2}\s*(?:am|pm)/;
 // "Петр Шклудов, 2022г." / "А.Бердар, П.Шклудов, 2022г."
+// A fresh post has a relative date: "waby Сегодня в 11:10 am", "Вчера в 9:02 pm".
+const RELATIVE_DATE_RE = /(?:Сегодня|Вчера)\s+в\s+\d{1,2}:\d{2}\s*(?:am|pm)/;
 const AUTHOR_RE = /^\s*([А-ЯЁA-Z][^\d"«»:;()]*?),\s*(\d{4})\s*г\.?\s*$/;
 const SIDEBAR_LEFT = 1300; // author card of the post sits to the right of this
 const CELL_PX = 23; // dias2 draws every cell 23 px: 8x8 = 184 px, 10x10 = 230 px
@@ -46,6 +48,21 @@ function parseXml(xml) {
     }
   }
   return { texts, images };
+}
+
+// A relative post date ("Сегодня") is not a date: take the first "26-09-2025" of the post instead.
+function postDate(head, lines) {
+  const m = head.match(DATE_RE);
+  if (m) {
+    return formatDate(m);
+  }
+  for (const l of lines) {
+    const d = l.text.match(/(?:^|\s)(\d{2})-(\d{2})-(\d{4})(?=[,\s]|$)/);
+    if (d) {
+      return d[3] + '.' + Number(d[2]) + '.' + Number(d[1]);
+    }
+  }
+  return '';
 }
 
 function formatDate(m) {
@@ -226,7 +243,7 @@ function topicTitle(texts) {
 // A date in the text that only points at an old post ("вариация Ср Июн 27, 2018 9:22 am planet-ka...",
 // "см.Сб Мар 10, 2018 7:04 am", a date with a link) does not start a post or a quote.
 function isDateReference(t) {
-  const around = t.text.replace(DATE_RE, ' ');
+  const around = t.text.replace(DATE_RE, ' ').replace(RELATIVE_DATE_RE, ' ');
   return t.linked || /planet-ka|forum2x2/.test(around) || /(?:^|\s)(?:см|в|от)(?:[.\s]|$)|[а-яё]{4}/.test(around);
 }
 
@@ -280,7 +297,7 @@ function parseDocument(xml, isDiagram) {
     topicAuthor = formatAuthors(topic.match(AUTHOR_RE)[1]);
   }
   const heads = texts
-    .filter((t) => DATE_RE.test(t.text) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text) && !isDateReference(t))
+    .filter((t) => (DATE_RE.test(t.text) || RELATIVE_DATE_RE.test(t.text)) && t.left < SIDEBAR_LEFT && !/редактировалось/.test(t.text) && !isDateReference(t))
     .sort((a, b) => a.top - b.top);
   const diagrams = images.filter(isDiagram).sort((a, b) => a.top - b.top || a.left - b.left);
   const end = Math.max(0, ...texts.map((t) => t.top), ...images.map((i) => i.top)) + 1;
@@ -314,7 +331,7 @@ function parseDocument(xml, isDiagram) {
       return { src: d.src, top: d.top, left: d.left, author, authorRaw, authorFromCaption: Boolean(caption) };
     });
     attachNumberedList(own, lines, texts.filter((t) => t.top > h.top && t.top < bottom && t.left < SIDEBAR_LEFT));
-    return { date: formatDate(h.text.match(DATE_RE)), top: h.top, bottom, lines, diagrams: own };
+    return { date: postDate(h.text, lines), top: h.top, bottom, lines, diagrams: own };
   });
   return { topic, event: eventName(topic), posts };
 }

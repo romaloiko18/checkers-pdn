@@ -453,7 +453,7 @@ function cleanText(text) {
   const joined = text
     // A reference in square brackets inside a solution, maybe wrapped:
     // "f8 [А. Лукьянов, Белорусская нива, 19-02-2011] (e3), h6(f2)". The moves go on after it.
-    .replace(/\s*\[[^\]\n]*(?:\n[^\]\n]*)?\]/g, ' ')
+    .replace(/\s*\[[^\]\n]*(?:\n[^\]\n]*)?\]\s*(,?)/g, '$1 ') // "e7(d4) [ref], f8" -> "e7(d4), f8
     .replace(/([a-hс][1-8][!?]*)\s+(\.{3}|…)/g, '$1$2') // "d2 ... X." -> "d2... X."
     // "g7...X. Варианты рассмотрите самостоятельно." — the sentence after the ending is not part of the solution
     .replace(/((?:\.{3}|…)\s*[XХ])\.[ \t]+(?=[А-ЯЁ])/g, '$1.\n')
